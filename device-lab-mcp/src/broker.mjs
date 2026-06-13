@@ -780,6 +780,8 @@ export async function brokerStatus(options = {}) {
             "explicit broker RPC diagnostic transport",
             "explicit broker physical lease diagnostics",
             "explicit broker lifecycle command dry-run diagnostics",
+            "explicit broker Appium process/session/request routing",
+            "opt-in high-level mobile broker Appium routing",
             "lazy host broker autolaunch",
             "mcp-owned broker shutdown",
             "broker runtime pid metadata",
@@ -787,7 +789,7 @@ export async function brokerStatus(options = {}) {
         ],
         deferred: [
             "permanent host service manager integration",
-            "full direct-provider routing parity through broker",
+            "implicit default broker routing for every direct-provider tool",
         ],
         note: "Device backends remain lazy. Broker autolaunch starts only the broker process and does not start emulators, simulators, sandboxes, VMs, Appium, or provider tools.",
     };

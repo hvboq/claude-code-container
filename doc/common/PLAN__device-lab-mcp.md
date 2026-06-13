@@ -262,7 +262,7 @@ Broker contract status:
   owner and removes runtime metadata. The MCP process also registers a
   best-effort exit cleanup hook for broker children it launched.
 - `device_backends` includes the same broker diagnostics so agents can decide
-  whether they are in direct-provider mode or future host-broker mode before
+  whether they are in direct-provider mode or explicit host-broker mode before
   requesting lifecycle work.
 - `device_broker_rpc` provides an explicit diagnostic transport to an
   already-running or explicitly autolaunched host broker. It posts to
@@ -300,17 +300,19 @@ Broker contract status:
   `backend` is omitted, the MCP server infers the backend from the current
   owner-scoped device id before contacting a broker and returns structured JSON
   inference errors if the device id is missing, unknown, or ambiguous.
-- Environment variables are not required for broker discovery, RPC, or physical
-  lease/lifecycle command operations. Default broker routing for every
-  lifecycle call, Apple device pairing/trust bootstrap through the broker,
-  and permanent host service manager integration remain deferred.
+- Environment variables are not required for broker discovery, RPC, physical
+  lease/lifecycle command operations, or broker-routed Appium mobile actions.
+  Implicit default broker routing for every direct-provider tool, Apple device
+  pairing/trust bootstrap through the broker, and permanent host service manager
+  integration remain deferred.
 
 Host broker daemon skeleton status:
 
 - `ccc devices broker status` prints the host broker's default bind address,
   port, current owner namespace, state roots, implemented HTTP status/health
-  surface, secret-backed owner RPC auth, and deferred full-routing/service-manager
-  work without starting any devices.
+  surface, secret-backed owner RPC auth, Appium broker routing coverage, and
+  deferred implicit-default-routing/service-manager work without starting any
+  devices.
 - `ccc devices broker serve [--host HOST] [--port PORT]` starts a small
   host-side HTTP server. The server currently exposes `GET /health`,
   `GET /status`, and owner-scoped `POST /v1/owners/<owner-id>/rpc` for
@@ -321,10 +323,10 @@ Host broker daemon skeleton status:
   cross-owner lease operations, unknown methods, missing provider metadata, and
   failed provider commands.
 - MCP can now explicitly autolaunch and shut down this broker for broker tools
-  and opt-in lifecycle tools. The current in-container MCP remains in
-  direct-provider mode by default for normal backend lifecycle tools until
-  default broker routing and permanent host service-manager integration are
-  implemented.
+  plus opt-in lifecycle and mobile Appium tools. The current in-container MCP
+  remains in direct-provider mode by default for normal backend tools until
+  implicit default broker routing and permanent host service-manager integration
+  are implemented.
 
 ## MCP tools
 
@@ -610,16 +612,19 @@ Foundation status:
 - `device_start`, `device_stop`, `device_exec`, and `device_screenshot` are
   wired to Android command-line tools when available, but MCP startup and
   discovery calls remain lazy and do not start emulator or adb processes.
-- Appium integration is implemented for high-level Android UI/app automation;
-  remaining Android work is provider hardening and broader action coverage.
+- Appium integration is implemented for high-level Android UI/app automation,
+  app lifecycle, file/app state helpers, device controls, and environment
+  controls. Remaining Android work is provider hardening.
 
 Appium Android layer status:
 
 - `device-lab-mcp` declares CCC-managed `appium` and
   `appium-uiautomator2-driver` dependencies so normal users do not manually
   install Appium drivers for Android automation.
-- Android mobile tools are exposed through `mobile_session_status`,
-  `mobile_dump_ui`, `mobile_tap`, `mobile_type_text`, and `mobile_back`.
+- Android mobile tools cover session/UI inspection, screenshots, taps and
+  gestures, text/key input, navigation/device controls, app install/launch/
+  lifecycle, permissions, location, battery, network, clipboard, and wait
+  helpers.
 - Broker-routed mobile tools share the host-broker Appium session/request path
   used by iOS and physical devices when invoked with `broker`, `viaBroker`, or
   `autolaunch`; the container remains the MCP router, not the Appium process
@@ -635,9 +640,10 @@ Appium Android layer status:
 - Host-backed Android emulator and physical-device Appium server/session
   metadata can now be started, stopped, recorded, listed, inspected, cleared,
   created, deleted, and accessed through bounded broker WebDriver requests. The
-  remaining gap is routing existing high-level Android mobile handlers through
-  this broker path by default; the container-local Appium dependency remains an
-  explicit fallback when the device transport is reachable from the container.
+  existing high-level Android mobile handlers can opt into this broker path via
+  `broker`, `viaBroker`, or `autolaunch`; the container-local Appium dependency
+  remains an explicit fallback when the device transport is reachable from the
+  container.
 
 AVD provisioning hardening status:
 
@@ -785,10 +791,10 @@ iOS Appium/XCUITest foundation status:
 - iOS and iOS Simulator Appium/XCUITest server/session metadata can now be
   started, stopped, recorded, listed, inspected, cleared, created, deleted, and
   accessed through bounded broker WebDriver requests because Xcode, Simulator,
-  WebDriverAgent, and device trust state are host resources. The remaining gap
-  is routing existing high-level iOS mobile handlers through this broker path by
-  default; container-local Appium remains a compatibility bridge for tests and
-  explicitly reachable transports.
+  WebDriverAgent, and device trust state are host resources. Existing
+  high-level iOS mobile handlers can opt into this broker path via `broker`,
+  `viaBroker`, or `autolaunch`; container-local Appium remains a compatibility
+  bridge for tests and explicitly reachable transports.
 
 Physical iOS device attachment status:
 

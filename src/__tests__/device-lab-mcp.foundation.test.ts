@@ -357,8 +357,12 @@ describe("device-lab MCP foundation and definitions", () => {
         expect(payload.implemented).toContain("broker contract inspection");
         expect(payload.implemented).toContain("lazy host broker autolaunch");
         expect(payload.implemented).toContain("secret-backed broker owner token auth");
+        expect(payload.implemented).toContain("explicit broker Appium process/session/request routing");
+        expect(payload.implemented).toContain("opt-in high-level mobile broker Appium routing");
         expect(payload.deferred).not.toContain("host broker daemon launcher");
         expect(payload.deferred).not.toContain("strong broker authentication token handshake");
+        expect(payload.deferred).toContain("implicit default broker routing for every direct-provider tool");
+        expect(payload.deferred).not.toContain("full direct-provider routing parity through broker");
     });
 
     it("lists only the current non-creatable X11 display in the foundation slice", { timeout: TIMEOUT }, async () => {

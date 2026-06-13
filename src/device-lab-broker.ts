@@ -211,6 +211,10 @@ export function deviceBrokerStatus(options: DeviceBrokerOptions = {}) {
             "http-physical-lease-api",
             "http-physical-attach-api",
             "http-lifecycle-command-plan",
+            "http-appium-process-api",
+            "http-appium-webdriver-session-api",
+            "bounded-appium-webdriver-request-proxy",
+            "high-level-mobile-broker-routing-compatible",
             "bounded-provider-command-execution",
             "explicit-mcp-autolaunch-compatible",
             "owner-state-path-reporting",
@@ -218,7 +222,7 @@ export function deviceBrokerStatus(options: DeviceBrokerOptions = {}) {
             "secret-backed-owner-token-auth",
         ],
         deferred: [
-            "full-provider-routing-parity",
+            "implicit-default-broker-routing-for-all-direct-tools",
             "permanent-service-manager-supervision",
         ],
     };

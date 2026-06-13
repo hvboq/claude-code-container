@@ -44,9 +44,19 @@ describe("device-lab host broker daemon", () => {
             mode: "host-broker-daemon",
             lazy: true,
             startupPolicy: expect.stringContaining("explicit MCP autolaunch"),
-            implemented: expect.arrayContaining(["http-health", "http-status", "owner-state-path-reporting", "secret-backed-owner-token-auth"]),
-            deferred: expect.arrayContaining(["full-provider-routing-parity"]),
+            implemented: expect.arrayContaining([
+                "http-health",
+                "http-status",
+                "owner-state-path-reporting",
+                "secret-backed-owner-token-auth",
+                "http-appium-process-api",
+                "http-appium-webdriver-session-api",
+                "bounded-appium-webdriver-request-proxy",
+                "high-level-mobile-broker-routing-compatible",
+            ]),
+            deferred: expect.arrayContaining(["implicit-default-broker-routing-for-all-direct-tools"]),
         }));
+        expect(status.deferred).not.toContain("full-provider-routing-parity");
         expect(status.deferred).not.toContain("strong-authentication-token-handshake");
         expect(status.implemented).toContain("explicit-mcp-autolaunch-compatible");
         expect(status.ownerId).toMatch(/^[a-f0-9]{16}$/);
@@ -95,10 +105,12 @@ describe("device-lab host broker daemon", () => {
 
             const status = await fetch(`${baseUrl}/status`);
             expect(status.status).toBe(200);
-            const statusPayload = await status.json() as { ok: boolean; broker: { ownerId: string; deferred: string[] } };
+            const statusPayload = await status.json() as { ok: boolean; broker: { ownerId: string; implemented: string[]; deferred: string[] } };
             expect(statusPayload.ok).toBe(true);
             expect(statusPayload.broker.ownerId).toMatch(/^[a-f0-9]{16}$/);
-            expect(statusPayload.broker.deferred).toContain("full-provider-routing-parity");
+            expect(statusPayload.broker.implemented).toContain("http-appium-webdriver-session-api");
+            expect(statusPayload.broker.deferred).toContain("implicit-default-broker-routing-for-all-direct-tools");
+            expect(statusPayload.broker.deferred).not.toContain("full-provider-routing-parity");
 
             const post = await fetch(`${baseUrl}/status`, { method: "POST" });
             expect(post.status).toBe(405);
@@ -151,7 +163,9 @@ describe("device-lab host broker daemon", () => {
             expect(statusBody.result.ownerId).toBe(ownerId);
             expect(statusBody.result.state.ownerRoot).toContain(ownerId);
             expect(statusBody.result.implemented).toContain("http-owner-rpc");
-            expect(statusBody.result.deferred).toContain("full-provider-routing-parity");
+            expect(statusBody.result.implemented).toContain("bounded-appium-webdriver-request-proxy");
+            expect(statusBody.result.deferred).toContain("implicit-default-broker-routing-for-all-direct-tools");
+            expect(statusBody.result.deferred).not.toContain("full-provider-routing-parity");
         } finally {
             await close(server);
         }

@@ -472,7 +472,10 @@ setInterval(() => {}, 1000);
             }));
             expect(payload.probe.attempts).toHaveLength(1);
             expect(payload.implemented).toContain("broker health probe");
+            expect(payload.implemented).toContain("explicit broker Appium process/session/request routing");
+            expect(payload.implemented).toContain("opt-in high-level mobile broker Appium routing");
             expect(payload.deferred).not.toContain("broker health probe");
+            expect(payload.deferred).not.toContain("full direct-provider routing parity through broker");
         } finally {
             await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
         }
