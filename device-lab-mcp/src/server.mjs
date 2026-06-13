@@ -16,6 +16,28 @@ import { TOOLS } from "./tools.mjs";
 const FLOW_MAX_STEPS = 50;
 const FLOW_ALLOWED_DEVICE_TOOLS = new Set(["device_status", "device_screenshot"]);
 const BROKER_LIFECYCLE_COMMANDS = new Set(["device_status", "device_start", "device_stop", "device_delete"]);
+const BROKER_MOBILE_ACTIONS = new Set([
+    "mobile_session_status",
+    "mobile_dump_ui",
+    "mobile_tap",
+    "mobile_double_tap",
+    "mobile_long_press",
+    "mobile_swipe",
+    "mobile_drag",
+    "mobile_type_text",
+    "mobile_key",
+    "mobile_home",
+    "mobile_back",
+    "mobile_forward",
+    "mobile_recents",
+    "mobile_power",
+    "mobile_lock",
+    "mobile_unlock",
+    "mobile_rotate_left",
+    "mobile_rotate_right",
+    "mobile_set_orientation",
+    "mobile_wait_for_text",
+]);
 
 function flowStepTool(step) {
     return step?.tool || step?.name || "";
@@ -57,6 +79,10 @@ function wantsBrokerLifecycle(name, args) {
     return BROKER_LIFECYCLE_COMMANDS.has(name) && (args?.broker === true || args?.viaBroker === true || args?.autolaunch === true);
 }
 
+function wantsBrokerMobile(name, args) {
+    return BROKER_MOBILE_ACTIONS.has(name) && (args?.broker === true || args?.viaBroker === true || args?.autolaunch === true);
+}
+
 function lifecycleBackendDevices() {
     return [
         ["android-emulator", listAndroidDevices()],
@@ -77,6 +103,181 @@ function inferLifecycleBackend(deviceId) {
     if (matches.length === 1) return { ok: true, backend: matches[0] };
     if (matches.length > 1) return { ok: false, error: "ambiguous-device-backend", matches };
     return { ok: false, error: "device-backend-not-found" };
+}
+
+function mobileBackendDevices() {
+    return [
+        ["android-emulator", listAndroidDevices()],
+        ["android-device", listAndroidRealDevices()],
+        ["ios-simulator", listIosDevices()],
+        ["ios-device", listIosRealDevices()],
+    ];
+}
+
+function inferMobileBackend(deviceId) {
+    if (!deviceId) return { ok: false, error: "missing-device-id" };
+    const matches = [];
+    for (const [backend, devices] of mobileBackendDevices()) {
+        if ((devices || []).some((device) => device?.id === deviceId)) matches.push(backend);
+    }
+    if (matches.length === 1) return { ok: true, backend: matches[0] };
+    if (matches.length > 1) return { ok: false, error: "ambiguous-device-backend", matches };
+    return { ok: false, error: "device-backend-not-found" };
+}
+
+function brokerMobileOptions(args) {
+    return {
+        autolaunch: args?.autolaunch,
+        hostCandidates: args?.hostCandidates,
+        launchHost: args?.launchHost,
+        port: args?.port,
+        timeoutMs: args?.timeoutMs,
+        launchTimeoutMs: args?.launchTimeoutMs,
+        appiumPort: args?.appiumPort,
+        serverPort: args?.serverPort,
+        automationName: args?.automationName,
+        provider: args?.provider,
+        physical: args?.physical,
+    };
+}
+
+function brokerPointerActions(type, steps) {
+    return {
+        actions: [
+            {
+                type: "pointer",
+                id: type,
+                parameters: { pointerType: "touch" },
+                actions: steps,
+            },
+        ],
+    };
+}
+
+function androidKeycodeRequest(keycode) {
+    return { method: "POST", path: "/appium/device/press_keycode", body: { keycode } };
+}
+
+function brokerAndroidShellRequest(command, args) {
+    return { method: "POST", path: "/execute/sync", body: { script: "mobile: shell", args: [{ command, args }] } };
+}
+
+function androidOrientationRequests(orientation) {
+    const rotations = {
+        portrait: "0",
+        landscape: "1",
+        "reverse-portrait": "2",
+        "reverse-landscape": "3",
+    };
+    const rotation = rotations[orientation];
+    if (rotation === undefined) return null;
+    if (orientation === "portrait" || orientation === "landscape") {
+        return [{ method: "POST", path: "/orientation", body: { orientation: orientation.toUpperCase() } }];
+    }
+    return [
+        brokerAndroidShellRequest("settings", ["put", "system", "accelerometer_rotation", "0"]),
+        brokerAndroidShellRequest("settings", ["put", "system", "user_rotation", rotation]),
+    ];
+}
+
+function brokerMobileRequest(name, args, backend) {
+    if (name === "mobile_dump_ui") return { method: "GET", path: "/source" };
+    if (name === "mobile_tap") {
+        const { x, y } = args;
+        return { method: "POST", path: "/actions", body: brokerPointerActions("tap", [
+            { type: "pointerMove", duration: 0, x, y },
+            { type: "pointerDown", button: 0 },
+            { type: "pointerUp", button: 0 },
+        ]) };
+    }
+    if (name === "mobile_double_tap") {
+        const { x, y } = args;
+        return { method: "POST", path: "/actions", body: brokerPointerActions("doubleTap", [
+            { type: "pointerMove", duration: 0, x, y },
+            { type: "pointerDown", button: 0 },
+            { type: "pointerUp", button: 0 },
+            { type: "pause", duration: 80 },
+            { type: "pointerDown", button: 0 },
+            { type: "pointerUp", button: 0 },
+        ]) };
+    }
+    if (name === "mobile_long_press") {
+        const { x, y, durationMs = 700 } = args;
+        return { method: "POST", path: "/actions", body: brokerPointerActions("longPress", [
+            { type: "pointerMove", duration: 0, x, y },
+            { type: "pointerDown", button: 0 },
+            { type: "pause", duration: durationMs },
+            { type: "pointerUp", button: 0 },
+        ]) };
+    }
+    if (name === "mobile_swipe" || name === "mobile_drag") {
+        const { x1, y1, x2, y2, durationMs = name === "mobile_drag" ? 700 : 300 } = args;
+        return { method: "POST", path: "/actions", body: brokerPointerActions(name === "mobile_drag" ? "drag" : "swipe", [
+            { type: "pointerMove", duration: 0, x: x1, y: y1 },
+            { type: "pointerDown", button: 0 },
+            { type: "pointerMove", duration: durationMs, x: x2, y: y2 },
+            { type: "pointerUp", button: 0 },
+        ]) };
+    }
+    if (name === "mobile_type_text") return { method: "POST", path: "/keys", body: { text: String(args.text), value: [...String(args.text)] } };
+    if (name === "mobile_key") {
+        const resolvedKey = args.key ?? args.keyCode;
+        if (resolvedKey === undefined || resolvedKey === null || resolvedKey === "") return { error: "mobile_key requires key or keyCode" };
+        if (backend.startsWith("android") && Number.isFinite(args.keyCode)) return androidKeycodeRequest(Number(args.keyCode));
+        return { method: "POST", path: "/keys", body: { text: String(resolvedKey), value: [String(resolvedKey)] } };
+    }
+    if (name === "mobile_back") return { method: "POST", path: "/back", body: {} };
+    if (name === "mobile_home") {
+        if (backend.startsWith("android")) return androidKeycodeRequest(3);
+        return { method: "POST", path: "/execute/sync", body: { script: "mobile: pressButton", args: [{ name: "home" }] } };
+    }
+    if (name === "mobile_forward") {
+        if (backend.startsWith("android")) return androidKeycodeRequest(125);
+        return { error: "mobile_forward is only supported by Android broker routing" };
+    }
+    if (name === "mobile_recents") {
+        if (backend.startsWith("android")) return androidKeycodeRequest(187);
+        return { error: "mobile_recents is only supported by Android broker routing" };
+    }
+    if (name === "mobile_power") {
+        if (backend.startsWith("android")) return androidKeycodeRequest(26);
+        return { error: "mobile_power is only supported by Android broker routing" };
+    }
+    if (name === "mobile_lock") {
+        if (backend.startsWith("android")) return androidKeycodeRequest(223);
+        return { method: "POST", path: "/execute/sync", body: { script: "mobile: lock", args: [] } };
+    }
+    if (name === "mobile_unlock") {
+        if (backend.startsWith("android")) return androidKeycodeRequest(224);
+        return { method: "POST", path: "/execute/sync", body: { script: "mobile: unlock", args: [] } };
+    }
+    if (name === "mobile_rotate_left") return brokerMobileRequest("mobile_set_orientation", { orientation: backend.startsWith("android") ? "landscape" : "LANDSCAPE" }, backend);
+    if (name === "mobile_rotate_right") return brokerMobileRequest("mobile_set_orientation", { orientation: backend.startsWith("android") ? "reverse-landscape" : "PORTRAIT" }, backend);
+    if (name === "mobile_set_orientation") {
+        const raw = String(args.orientation || "");
+        if (backend.startsWith("android")) {
+            const requests = androidOrientationRequests(raw.toLowerCase());
+            if (!requests) return { error: `Unsupported Android orientation: ${raw}` };
+            return requests.length === 1 ? requests[0] : { requests };
+        }
+        const orientation = raw.toUpperCase();
+        if (!["PORTRAIT", "LANDSCAPE"].includes(orientation)) return { error: "iOS broker mobile_set_orientation requires PORTRAIT or LANDSCAPE" };
+        return { method: "POST", path: "/orientation", body: { orientation } };
+    }
+    return { error: `broker mobile route does not support ${name}` };
+}
+
+function brokerMobilePayload(name, backend, requestResult, extra = {}) {
+    const responseBody = requestResult?.result?.response?.body;
+    const value = responseBody?.value ?? responseBody;
+    const base = {
+        provider: "broker-appium",
+        backend,
+        broker: requestResult,
+        ...extra,
+    };
+    if (name === "mobile_dump_ui") return { ...base, source: value };
+    return base;
 }
 
 async function handleBrokerLifecycleTool(name, args) {
@@ -101,8 +302,83 @@ async function handleBrokerLifecycleTool(name, args) {
     }));
 }
 
+async function handleBrokerMobileTool(name, args) {
+    const deviceId = typeof args?.deviceId === "string" ? args.deviceId : "";
+    const backend = typeof args?.backend === "string" && args.backend ? args.backend : inferMobileBackend(deviceId);
+    if (backend?.ok === false) {
+        return jsonResult({
+            ok: false,
+            error: backend.error,
+            deviceId,
+            matches: backend.matches || [],
+            routedBy: "mobile-broker-appium",
+        });
+    }
+    const resolvedBackend = typeof backend === "string" ? backend : backend.backend;
+    if (name === "mobile_session_status") {
+        return jsonResult(await brokerAppium({
+            ...brokerMobileOptions(args),
+            action: "status",
+            backend: resolvedBackend,
+            deviceId,
+        }));
+    }
+    const mapped = name === "mobile_wait_for_text" ? null : brokerMobileRequest(name, args || {}, resolvedBackend);
+    if (mapped?.error) return textResult(false, mapped.error);
+    const ensure = await brokerAppium({
+        ...brokerMobileOptions(args),
+        action: "ensure-session",
+        backend: resolvedBackend,
+        deviceId,
+        force: args?.force === true,
+    });
+    if (!ensure.ok) return jsonResult({ ...ensure, routedBy: "mobile-broker-appium" });
+
+    if (name === "mobile_wait_for_text") {
+        const text = args?.text;
+        if (!text) return textResult(false, "mobile_wait_for_text requires text");
+        const timeoutMs = Math.max(0, Number(args?.timeoutMs ?? 10000));
+        const intervalMs = Math.max(50, Number(args?.intervalMs ?? 500));
+        const deadline = Date.now() + timeoutMs;
+        let lastSource = "";
+        while (Date.now() <= deadline) {
+            const request = await brokerAppium({
+                ...brokerMobileOptions(args),
+                action: "request",
+                backend: resolvedBackend,
+                deviceId,
+                method: "GET",
+                path: "/source",
+            });
+            if (!request.ok) return jsonResult({ ...request, routedBy: "mobile-broker-appium" });
+            lastSource = String(request.result?.response?.body?.value ?? "");
+            if (lastSource.includes(text)) return jsonResult({ found: true, text, source: lastSource, provider: "broker-appium", backend: resolvedBackend, broker: request });
+            await new Promise((resolve) => setTimeout(resolve, intervalMs));
+        }
+        return jsonResult({ found: false, text, source: lastSource, timeoutMs, provider: "broker-appium", backend: resolvedBackend });
+    }
+
+    const requests = mapped.requests || [mapped];
+    let request = null;
+    for (const item of requests) {
+        request = await brokerAppium({
+            ...brokerMobileOptions(args),
+            action: "request",
+            backend: resolvedBackend,
+            deviceId,
+            method: item.method,
+            path: item.path,
+            body: item.body,
+        });
+        if (!request.ok) return jsonResult({ ...request, routedBy: "mobile-broker-appium" });
+    }
+    if (!request.ok) return jsonResult({ ...request, routedBy: "mobile-broker-appium" });
+    return jsonResult(brokerMobilePayload(name, resolvedBackend, request, { requests: requests.length }));
+}
+
 async function dispatchTool(name, args) {
     if (wantsBrokerLifecycle(name, args)) return handleBrokerLifecycleTool(name, args);
+    if (wantsBrokerMobile(name, args)) return handleBrokerMobileTool(name, args);
 
     const androidResult = await handleAndroidTool(name, args);
     if (androidResult) return androidResult;

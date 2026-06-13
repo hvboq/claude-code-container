@@ -1469,11 +1469,13 @@ function startAppiumServer(ownerId: string, params: unknown, normalized: ReturnT
     const record = device as Record<string, unknown>;
     const port = requestedAppiumPort(params) || (typeof record.appiumPort === "number" ? record.appiumPort : null) || defaultAppiumPort(ownerId, parsed.backend, parsed.deviceId);
     const serverUrl = `http://127.0.0.1:${port}`;
+    const appiumArgs = ["server", "--port", String(port), "--base-path", "/"];
+    if (parsed.backend.startsWith("android")) appiumArgs.push("--allow-insecure", "adb_shell");
     const command: ProviderCommand = {
         mode: "detached",
         provider: "appium",
         executable: executableFor("appium", normalized),
-        args: ["server", "--port", String(port), "--base-path", "/"],
+        args: appiumArgs,
     };
     const execution = normalized.commandRunner(command, {
         timeoutMs: normalized.commandTimeoutMs,

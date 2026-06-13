@@ -188,11 +188,18 @@ server/session metadata in the host broker namespace without starting devices by
 default. `start` launches an owner-scoped Appium server process through the
 broker command runner, `session.ensure` creates or reuses a broker-owned
 WebDriver session, and `request` proxies bounded session-relative WebDriver
-requests. Some direct-provider mobile paths still start Appium from the
-in-container MCP process as a compatibility bridge for fake-provider tests and
-explicitly reachable transports. Remaining work is to route the existing
-high-level mobile handlers through the broker WebDriver proxy by default for
-host-backed devices.
+requests. High-level broker-routed mobile tools now opt into this path when
+called with `broker`, `viaBroker`, or `autolaunch`: `mobile_session_status`,
+`mobile_dump_ui`, touch gestures, text/key input, home/back/forward/recents,
+power, lock/unlock, rotate/orientation, and `mobile_wait_for_text` ensure a
+broker-owned Appium session and then proxy bounded session-relative WebDriver
+requests. Android broker keycode controls use Appium `press_keycode`; Android
+reverse orientations use bounded Appium `mobile: shell` requests for the same
+rotation settings that direct ADB paths mutate. The host broker starts Android
+Appium with `--allow-insecure adb_shell` for those owner-scoped Android servers;
+iOS Appium startup does not receive that flag. Direct-provider mobile paths
+still start Appium from the in-container MCP process as a compatibility bridge
+for fake-provider tests and explicitly reachable transports.
 
 ## Per-container isolation
 
@@ -613,6 +620,13 @@ Appium Android layer status:
   install Appium drivers for Android automation.
 - Android mobile tools are exposed through `mobile_session_status`,
   `mobile_dump_ui`, `mobile_tap`, `mobile_type_text`, and `mobile_back`.
+- Broker-routed mobile tools share the host-broker Appium session/request path
+  used by iOS and physical devices when invoked with `broker`, `viaBroker`, or
+  `autolaunch`; the container remains the MCP router, not the Appium process
+  owner.
+- Android broker-routed key and hardware controls use `press_keycode`, and
+  reverse orientation routes through Appium `mobile: shell` so the tool schema
+  and runtime behavior remain aligned with direct Android paths.
 - Appium server/session startup remains lazy. Discovery, device listing, and
   session status report metadata and missing prerequisites without starting
   Appium.

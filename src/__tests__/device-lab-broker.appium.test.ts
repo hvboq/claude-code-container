@@ -374,7 +374,7 @@ describe("device-lab host broker Appium session authority", () => {
             }));
             expect(commandRunner).toHaveBeenCalledWith(expect.objectContaining({
                 provider: "appium",
-                args: ["server", "--port", String(fakeAppium.port), "--base-path", "/"],
+                args: ["server", "--port", String(fakeAppium.port), "--base-path", "/", "--allow-insecure", "adb_shell"],
             }), expect.anything());
             expect(fakeAppium.requests.find((request) => request.method === "POST" && request.url === "/session")?.body).toEqual({
                 capabilities: {

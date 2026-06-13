@@ -184,6 +184,40 @@ describe("device-lab MCP foundation and definitions", () => {
                 autolaunch: expect.objectContaining({ type: "boolean" }),
             }),
         }));
+        const mobileDumpTool = result.tools.find((tool) => tool.name === "mobile_dump_ui");
+        expect(mobileDumpTool?.inputSchema).toEqual(expect.objectContaining({
+            required: ["deviceId"],
+            properties: expect.objectContaining({
+                backend: expect.objectContaining({ enum: ["android-emulator", "android-device", "ios-simulator", "ios-device"] }),
+                broker: expect.objectContaining({ type: "boolean" }),
+                viaBroker: expect.objectContaining({ type: "boolean" }),
+                autolaunch: expect.objectContaining({ type: "boolean" }),
+                hostCandidates: expect.objectContaining({ maxItems: 8 }),
+                port: expect.objectContaining({ type: "number" }),
+                appiumPort: expect.objectContaining({ maximum: 65535 }),
+            }),
+        }));
+        const mobileTapTool = result.tools.find((tool) => tool.name === "mobile_tap");
+        expect(mobileTapTool?.inputSchema).toEqual(expect.objectContaining({
+            required: ["deviceId", "x", "y"],
+            properties: expect.objectContaining({
+                x: expect.objectContaining({ type: "number" }),
+                y: expect.objectContaining({ type: "number" }),
+                viaBroker: expect.objectContaining({ type: "boolean" }),
+                appiumPort: expect.objectContaining({ maximum: 65535 }),
+            }),
+        }));
+        for (const name of ["mobile_forward", "mobile_recents", "mobile_power", "mobile_rotate_left", "mobile_rotate_right"]) {
+            const mobileControlTool = result.tools.find((tool) => tool.name === name);
+            expect(mobileControlTool?.inputSchema).toEqual(expect.objectContaining({
+                required: ["deviceId"],
+                properties: expect.objectContaining({
+                    viaBroker: expect.objectContaining({ type: "boolean" }),
+                    backend: expect.objectContaining({ enum: ["android-emulator", "android-device", "ios-simulator", "ios-device"] }),
+                    appiumPort: expect.objectContaining({ maximum: 65535 }),
+                }),
+            }));
+        }
         const lifecycleTool = result.tools.find((tool) => tool.name === "device_start");
         expect(lifecycleTool?.inputSchema).toEqual(expect.objectContaining({
             required: ["deviceId"],
