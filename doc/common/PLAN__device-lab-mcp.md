@@ -114,15 +114,20 @@ Patterns to avoid as defaults:
    - In-container MCP server exposed to Claude/Codex.
    - Provides a common device lifecycle API plus screen-control tools for the
      current container display.
-   - Does not directly start VMs or emulators.
+   - Does not directly start VMs, emulators, simulators, Windows Sandbox,
+     macOS VMs, or other heavyweight host providers as its default ownership
+     model.
    - Talks to the host broker through CCC's existing host reachability path.
 
 2. `ccc-device-broker`
    - Host-side broker process started lazily by the MCP server.
    - Owns device inventory, locking, lifecycle, and backend adapters.
+   - Owns authoritative runtime state for host-backed devices and automation
+     helpers, including Appium sessions and recording processes. Container
+     state is allowed only as a transient cache or compatibility bridge.
    - Runs only when a device MCP call needs host control.
    - Stores state under `~/.ccc/devices`.
-  - Current implementation exposes the broker contract through
+   - Current implementation exposes the broker contract through
     `device_broker_status` and `device_backends.broker` without starting a
     daemon by default. Broker tools can explicitly autolaunch the HTTP broker
     and record MCP-owned runtime metadata. Normal backend lifecycle tools use
@@ -157,6 +162,27 @@ Patterns to avoid as defaults:
    - X11 should not expose create/delete lifecycle tools because it represents
      the current CCC container's display bridge rather than an inventory-managed
      VM or emulator.
+
+## Host virtualization and Appium authority
+
+CCC must not rely on nested virtualization inside the CCC container for the
+normal device-lab flow. Windows Sandbox runs on Windows hosts, iOS Simulator and
+macOS VMs run on macOS hosts, and Android Emulator should run on the host unless
+the user explicitly opts into a special container/KVM setup. The MCP server in
+the container is a client and router, not the owner of host virtualization.
+
+Appium follows the same rule. Appium is an automation bridge, not a VM or
+simulator runtime. For iOS Simulator, physical iOS, and host-backed Android
+emulators/devices, the durable target state and Appium process/session metadata
+should live in the host broker namespace so deleting or recreating the CCC
+container cannot lose the process owner and leave a host process behind.
+
+Current implementation note: some direct-provider mobile paths still start or
+record Appium metadata from the in-container MCP process. That is acceptable as
+a temporary compatibility bridge for fake-provider tests and explicitly
+reachable transports, but it is not the final authority model. Completion
+requires host-broker-managed Appium lifecycle for host-backed iOS and Android
+automation, with container-local Appium limited to explicit fallback diagnostics.
 
 ## Per-container isolation
 
@@ -582,6 +608,11 @@ Appium Android layer status:
   Appium.
 - Mobile tools operate through owner-scoped Android device definitions and
   return missing-prerequisite diagnostics when Appium/adb are unavailable.
+- Completion gap: host-backed Android emulator and physical-device automation
+  should move Appium process/session ownership into the host broker. The
+  container-local Appium dependency can remain as an explicit fallback when the
+  device transport is reachable from the container, but it must not be the only
+  authority for host emulator/device process cleanup.
 
 AVD provisioning hardening status:
 
@@ -726,6 +757,10 @@ iOS Appium/XCUITest foundation status:
   `xcrun`, Appium, the XCUITest driver, or `xcodebuild` are unavailable.
 - Tests cover both Linux missing-prerequisite diagnostics and fake
   Appium/XCUITest discovery without requiring real macOS, Xcode, or Appium.
+- Completion gap: real iOS and iOS Simulator Appium/XCUITest processes should
+  be host-broker-managed on macOS because Xcode, Simulator, WebDriverAgent, and
+  device trust state are host resources. Container-local Appium metadata is a
+  compatibility bridge, not the final authority for cleanup.
 
 Physical iOS device attachment status:
 

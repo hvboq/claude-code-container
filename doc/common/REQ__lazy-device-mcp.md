@@ -64,11 +64,24 @@ and stop isolated experiment targets only when a task needs them.
 13. CCC should be able to grow into a broad experiment environment matrix. Each
     backend should share a common lifecycle contract while preserving backend
     specific capabilities and limitations.
+14. Host-backed virtualized or physical devices should keep authoritative
+    runtime state on the host side. Container-local MCP state may be used only
+    as a transient cache or compatibility bridge, because container removal
+    must not orphan Windows Sandbox, Android Emulator, iOS Simulator, macOS VM,
+    Appium, or recording processes.
+15. Appium is an automation bridge, not a virtualization provider. CCC may
+    install Appium components for zero-configuration automation, but iOS and
+    host-virtualized Android automation should prefer host-broker-managed
+    Appium sessions bound to host-visible simulators, emulators, or physical
+    devices. Container-local Appium is acceptable only for explicit fallback
+    paths where the device transport is reachable from the container and no
+    host process ownership would be lost.
 
 ## Non-goals
 
 - Running a nested Android VM inside the CCC container by default.
 - Running nested desktop OS virtualization inside the CCC container by default.
+- Treating container-local Appium metadata as authoritative host device state.
 - Attempting to run iOS Simulator on non-macOS hosts or without Xcode.
 - Keeping Windows Sandbox or Android Emulator alive after the requesting CCC
   session exits unless the user explicitly asks for persistence.
