@@ -685,6 +685,9 @@ export async function brokerAppium(options = {}) {
         clear: "broker.appium.clear",
         start: "broker.appium.start",
         stop: "broker.appium.stop",
+        "ensure-session": "broker.appium.session.ensure",
+        "delete-session": "broker.appium.session.delete",
+        request: "broker.appium.request",
     };
     const method = methodByAction[action];
     if (!method) {
@@ -711,6 +714,9 @@ export async function brokerAppium(options = {}) {
             provider: options.provider,
             physical: options.physical,
             force: options.force,
+            method: options.method,
+            path: options.path,
+            body: options.body,
         },
     });
 }

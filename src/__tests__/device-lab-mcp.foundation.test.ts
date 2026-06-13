@@ -173,10 +173,12 @@ describe("device-lab MCP foundation and definitions", () => {
         expect(brokerAppiumTool?.inputSchema).toEqual(expect.objectContaining({
             required: ["action", "backend"],
             properties: expect.objectContaining({
-                action: expect.objectContaining({ enum: ["status", "record", "clear", "list", "start", "stop"] }),
+                action: expect.objectContaining({ enum: ["status", "record", "clear", "list", "start", "stop", "ensure-session", "delete-session", "request"] }),
                 backend: expect.objectContaining({ enum: ["android-emulator", "android-device", "ios-simulator", "ios-device"] }),
                 appiumPort: expect.objectContaining({ maximum: 65535 }),
                 force: expect.objectContaining({ type: "boolean" }),
+                method: expect.objectContaining({ enum: ["GET", "POST", "DELETE"] }),
+                path: expect.objectContaining({ maxLength: 512 }),
                 hostCandidates: expect.objectContaining({ maxItems: 8 }),
                 timeoutMs: expect.objectContaining({ maximum: 2000 }),
                 autolaunch: expect.objectContaining({ type: "boolean" }),

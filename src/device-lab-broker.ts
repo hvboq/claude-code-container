@@ -77,6 +77,12 @@ type AppiumListParamSuccess = {
     stateKey: string;
 };
 type AppiumMetadataResult = { ok: true; appium: Record<string, unknown> } | { ok: false; status: number; error: string };
+type AppiumRequestParamError = { ok: false; status: number; error: string; allowed?: string[] };
+type AppiumRequestParamSuccess = AppiumParamSuccess & {
+    method: "GET" | "POST" | "DELETE";
+    path: string;
+    body: unknown;
+};
 type AttachParamError = { ok: false; status: number; error: string; allowed?: string[] };
 type AttachParamSuccess = {
     ok: true;
@@ -736,7 +742,7 @@ function commandParamError(parsed: CommandParamError) {
     };
 }
 
-function validateAppiumParams(params: unknown, action: "status" | "record" | "clear" | "start" | "stop"): AppiumParamError | AppiumParamSuccess {
+function validateAppiumParams(params: unknown, action: "status" | "record" | "clear" | "start" | "stop" | "session" | "delete-session" | "request"): AppiumParamError | AppiumParamSuccess {
     if (!params || typeof params !== "object" || Array.isArray(params)) {
         return { ok: false, status: 400, error: "invalid-appium-params" };
     }
@@ -751,6 +757,25 @@ function validateAppiumParams(params: unknown, action: "status" | "record" | "cl
         return { ok: false, status: 400, error: action === "record" ? "invalid-device-id" : "invalid-appium-device-id" };
     }
     return { ok: true, backend, stateKey, deviceId };
+}
+
+function validateAppiumRequestParams(params: unknown): AppiumRequestParamError | AppiumRequestParamSuccess {
+    const parsed = validateAppiumParams(params, "request");
+    if (!parsed.ok) return parsed;
+    const input = params as Record<string, unknown>;
+    const method = typeof input.method === "string" ? input.method.toUpperCase() : "GET";
+    if (!["GET", "POST", "DELETE"].includes(method)) {
+        return { ok: false, status: 400, error: "invalid-appium-request-method", allowed: ["GET", "POST", "DELETE"] };
+    }
+    const path = typeof input.path === "string" ? input.path.trim() : "";
+    if (!path || path.length > 512 || !path.startsWith("/") || path.includes("://") || path.includes("..") || /[\u0000-\u001f]/.test(path)) {
+        return { ok: false, status: 400, error: "invalid-appium-request-path" };
+    }
+    const body = input.body ?? null;
+    if (body !== null && (typeof body !== "object" || Buffer.byteLength(JSON.stringify(body), "utf8") > DEVICE_BROKER_RPC_BODY_LIMIT)) {
+        return { ok: false, status: 400, error: "invalid-appium-request-body" };
+    }
+    return { ...parsed, method: method as "GET" | "POST" | "DELETE", path, body };
 }
 
 function requestedAppiumPort(params: unknown) {
@@ -773,6 +798,59 @@ function appiumProviderName(backend: string) {
     return backend.startsWith("android") ? "appium-uiautomator2" : "appium-xcuitest";
 }
 
+function appiumCapabilities(backend: string, device: unknown) {
+    if (!device || typeof device !== "object") return {};
+    const record = device as Record<string, unknown>;
+    if (backend.startsWith("android")) {
+        const serial = androidSerial(device);
+        return {
+            platformName: "Android",
+            "appium:automationName": "UiAutomator2",
+            "appium:deviceName": field(device, "name") || field(device, "id") || backend,
+            ...(serial ? { "appium:udid": serial } : {}),
+            ...(typeof record.avdName === "string" && record.avdName ? { "appium:avd": record.avdName } : {}),
+        };
+    }
+    return {
+        platformName: "iOS",
+        "appium:automationName": "XCUITest",
+        "appium:deviceName": field(device, "simulatorName") || field(device, "name") || field(device, "id") || backend,
+        ...(typeof record.udid === "string" && record.udid ? { "appium:udid": record.udid } : {}),
+        ...(backend === "ios-device" ? { "appium:realDevice": true } : {}),
+    };
+}
+
+async function fetchAppiumJson(url: string, options: { method?: string; body?: unknown; timeoutMs?: number } = {}) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.min(30000, Math.max(1, options.timeoutMs || DEVICE_BROKER_COMMAND_TIMEOUT_MS)));
+    try {
+        const response = await fetch(url, {
+            method: options.method || "GET",
+            signal: controller.signal,
+            headers: options.body === undefined ? undefined : { "content-type": "application/json" },
+            body: options.body === undefined ? undefined : JSON.stringify(options.body),
+        });
+        const text = await response.text();
+        let body: unknown = null;
+        try {
+            body = text ? JSON.parse(text) : null;
+        } catch {
+            body = { raw: truncateOutput(text, DEVICE_BROKER_COMMAND_OUTPUT_LIMIT) };
+        }
+        return { ok: response.ok, status: response.status, body };
+    } catch (error) {
+        return {
+            ok: false,
+            status: null,
+            body: {
+                error: error instanceof Error && error.name === "AbortError" ? "timeout" : error instanceof Error ? error.message : String(error),
+            },
+        };
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 function brokerOwnedAppiumPid(appium: unknown) {
     if (!appium || typeof appium !== "object") return null;
     const metadata = appium as { serverPid?: unknown; processOwner?: unknown; startedBy?: unknown };
@@ -780,6 +858,20 @@ function brokerOwnedAppiumPid(appium: unknown) {
     return typeof metadata.serverPid === "number" && Number.isInteger(metadata.serverPid) && metadata.serverPid > 0
         ? metadata.serverPid
         : null;
+}
+
+function brokerOwnedAppiumServerUrl(appium: unknown) {
+    if (!appium || typeof appium !== "object") return null;
+    const metadata = appium as { serverUrl?: unknown; processOwner?: unknown; startedBy?: unknown };
+    if (metadata.processOwner !== "host-broker" && metadata.startedBy !== "broker.appium.start") return null;
+    if (typeof metadata.serverUrl !== "string") return null;
+    try {
+        const url = new URL(metadata.serverUrl);
+        if (url.protocol !== "http:" || url.hostname !== "127.0.0.1") return null;
+        return `${url.origin}${url.pathname === "/" ? "" : url.pathname}`;
+    } catch {
+        return null;
+    }
 }
 
 function terminateBrokerOwnedAppium(appium: unknown) {
@@ -1484,7 +1576,268 @@ function stopAppiumServer(ownerId: string, params: unknown) {
     };
 }
 
-function handleBrokerRpc(ownerId: string, body: unknown, normalized: ReturnType<typeof normalizeBrokerOptions>, startedAt: string): BrokerRpcResult {
+function findOwnerAppiumDevice(ownerId: string, parsed: AppiumParamSuccess) {
+    const devices = readOwnerDevices(ownerId, parsed.stateKey);
+    const device = devices.find((candidate) => candidate && typeof candidate === "object" && (candidate as { id?: unknown }).id === parsed.deviceId);
+    return { devices, device };
+}
+
+function writeUpdatedAppiumDevice(ownerId: string, parsed: AppiumParamSuccess, devices: unknown[], appium: Record<string, unknown> | null) {
+    let updatedDevice: unknown = null;
+    const updatedAt = new Date().toISOString();
+    const updatedDevices = devices.map((candidate) => {
+        if (candidate && typeof candidate === "object" && (candidate as { id?: unknown }).id === parsed.deviceId) {
+            updatedDevice = { ...(candidate as Record<string, unknown>), appium, updatedAt };
+            return updatedDevice;
+        }
+        return candidate;
+    });
+    writeOwnerDevices(ownerId, parsed.stateKey, updatedDevices);
+    return updatedDevice;
+}
+
+async function ensureAppiumWebDriverSession(ownerId: string, params: unknown, normalized: ReturnType<typeof normalizeBrokerOptions>) {
+    const parsed = validateAppiumParams(params, "session");
+    if (!parsed.ok) return appiumParamError(parsed);
+    let devices: unknown[];
+    let device: unknown;
+    try {
+        ({ devices, device } = findOwnerAppiumDevice(ownerId, parsed));
+    } catch {
+        return { status: 413, payload: { ok: false, error: "owner-devices-file-too-large", backend: parsed.backend, stateKey: parsed.stateKey } };
+    }
+    if (!device) return ownerDeviceNotFound(ownerId, parsed.backend, parsed.deviceId);
+
+    let appium = device && typeof device === "object" && (device as { appium?: unknown }).appium && typeof (device as { appium?: unknown }).appium === "object"
+        ? { ...((device as { appium: Record<string, unknown> }).appium) }
+        : {};
+    const force = params && typeof params === "object" && !Array.isArray(params) && (params as { force?: unknown }).force === true;
+    const existingServerUrl = brokerOwnedAppiumServerUrl(appium);
+    if (existingServerUrl && typeof appium.sessionId === "string" && force) {
+        const deleteResponse = await fetchAppiumJson(`${existingServerUrl}/session/${encodeURIComponent(appium.sessionId)}`, { method: "DELETE", timeoutMs: normalized.commandTimeoutMs });
+        if (!deleteResponse.ok) {
+            return {
+                status: 502,
+                payload: {
+                    ok: false,
+                    error: "appium-session-delete-failed",
+                    result: {
+                        ownerId,
+                        backend: parsed.backend,
+                        stateKey: parsed.stateKey,
+                        deviceId: parsed.deviceId,
+                        appium,
+                        created: false,
+                        reused: false,
+                        authority: "host-broker",
+                        response: deleteResponse,
+                    },
+                },
+            };
+        }
+        appium = { ...appium, sessionId: null, sessionCapabilities: null, updatedAt: new Date().toISOString() };
+        writeUpdatedAppiumDevice(ownerId, parsed, devices, appium);
+    }
+    if (existingServerUrl && typeof appium.sessionId === "string" && !force) {
+        const status = await fetchAppiumJson(`${existingServerUrl}/status`, { method: "GET", timeoutMs: normalized.commandTimeoutMs });
+        const session = status.ok ? await fetchAppiumJson(`${existingServerUrl}/session/${encodeURIComponent(appium.sessionId)}`, { method: "GET", timeoutMs: normalized.commandTimeoutMs }) : null;
+        if (status.ok && session?.ok) {
+            return {
+                status: 200,
+                payload: {
+                    ok: true,
+                    result: {
+                        ownerId,
+                        backend: parsed.backend,
+                        stateKey: parsed.stateKey,
+                        deviceId: parsed.deviceId,
+                        appium,
+                        reused: true,
+                        created: false,
+                        authority: "host-broker",
+                    },
+                },
+            };
+        }
+        appium = { ...appium, sessionId: null, sessionCapabilities: null, updatedAt: new Date().toISOString() };
+        writeUpdatedAppiumDevice(ownerId, parsed, devices, appium);
+    }
+
+    if (!brokerOwnedAppiumServerUrl(appium)) {
+        const started = startAppiumServer(ownerId, params, normalized);
+        if (started.status !== 200) return started;
+        try {
+            ({ devices, device } = findOwnerAppiumDevice(ownerId, parsed));
+        } catch {
+            return { status: 413, payload: { ok: false, error: "owner-devices-file-too-large", backend: parsed.backend, stateKey: parsed.stateKey } };
+        }
+        appium = device && typeof device === "object" && (device as { appium?: unknown }).appium && typeof (device as { appium?: unknown }).appium === "object"
+            ? { ...((device as { appium: Record<string, unknown> }).appium) }
+            : {};
+    }
+
+    const serverUrl = brokerOwnedAppiumServerUrl(appium);
+    if (!serverUrl) {
+        return { status: 400, payload: { ok: false, error: "missing-appium-server-url", ownerId, backend: parsed.backend, deviceId: parsed.deviceId } };
+    }
+    const capabilities = appiumCapabilities(parsed.backend, device);
+    const response = await fetchAppiumJson(`${serverUrl}/session`, {
+        method: "POST",
+        body: { capabilities: { alwaysMatch: capabilities } },
+        timeoutMs: normalized.commandTimeoutMs,
+    });
+    if (!response.ok) {
+        return {
+            status: 502,
+            payload: {
+                ok: false,
+                error: "appium-session-create-failed",
+                ownerId,
+                backend: parsed.backend,
+                deviceId: parsed.deviceId,
+                response,
+            },
+        };
+    }
+    const responseBody = response.body as { value?: { sessionId?: unknown }; sessionId?: unknown } | null;
+    const sessionId = typeof responseBody?.value?.sessionId === "string"
+        ? responseBody.value.sessionId
+        : typeof responseBody?.sessionId === "string"
+            ? responseBody.sessionId
+            : null;
+    if (!sessionId) {
+        return { status: 502, payload: { ok: false, error: "appium-session-id-missing", ownerId, backend: parsed.backend, deviceId: parsed.deviceId, response } };
+    }
+    const updatedAppium = {
+        ...appium,
+        authority: "host-broker",
+        sessionId,
+        sessionCapabilities: capabilities,
+        updatedAt: new Date().toISOString(),
+    };
+    const updatedDevice = writeUpdatedAppiumDevice(ownerId, parsed, devices, updatedAppium);
+    return {
+        status: 200,
+        payload: {
+            ok: true,
+            result: {
+                ownerId,
+                backend: parsed.backend,
+                stateKey: parsed.stateKey,
+                deviceId: parsed.deviceId,
+                device: updatedDevice,
+                appium: updatedAppium,
+                created: true,
+                reused: false,
+                authority: "host-broker",
+                response,
+            },
+        },
+    };
+}
+
+async function deleteAppiumWebDriverSession(ownerId: string, params: unknown, normalized: ReturnType<typeof normalizeBrokerOptions>) {
+    const parsed = validateAppiumParams(params, "delete-session");
+    if (!parsed.ok) return appiumParamError(parsed);
+    let devices: unknown[];
+    let device: unknown;
+    try {
+        ({ devices, device } = findOwnerAppiumDevice(ownerId, parsed));
+    } catch {
+        return { status: 413, payload: { ok: false, error: "owner-devices-file-too-large", backend: parsed.backend, stateKey: parsed.stateKey } };
+    }
+    if (!device) return ownerDeviceNotFound(ownerId, parsed.backend, parsed.deviceId);
+    const appium = device && typeof device === "object" && (device as { appium?: unknown }).appium && typeof (device as { appium?: unknown }).appium === "object"
+        ? { ...((device as { appium: Record<string, unknown> }).appium) }
+        : null;
+    const serverUrl = brokerOwnedAppiumServerUrl(appium);
+    if (!appium || !serverUrl || typeof appium.sessionId !== "string") {
+        return { status: 200, payload: { ok: true, result: { ownerId, backend: parsed.backend, stateKey: parsed.stateKey, deviceId: parsed.deviceId, deleted: false, authority: "host-broker" } } };
+    }
+    const response = await fetchAppiumJson(`${serverUrl}/session/${encodeURIComponent(appium.sessionId)}`, { method: "DELETE", timeoutMs: normalized.commandTimeoutMs });
+    if (!response.ok) {
+        return {
+            status: 502,
+            payload: {
+                ok: false,
+                error: "appium-session-delete-failed",
+                result: {
+                    ownerId,
+                    backend: parsed.backend,
+                    stateKey: parsed.stateKey,
+                    deviceId: parsed.deviceId,
+                    appium,
+                    deleted: false,
+                    authority: "host-broker",
+                    response,
+                },
+            },
+        };
+    }
+    const { sessionId: _sessionId, sessionCapabilities: _sessionCapabilities, ...remainingAppium } = appium;
+    const updatedAppium = { ...remainingAppium, updatedAt: new Date().toISOString() };
+    const updatedDevice = writeUpdatedAppiumDevice(ownerId, parsed, devices, updatedAppium);
+    return {
+        status: 200,
+        payload: {
+            ok: true,
+            result: {
+                ownerId,
+                backend: parsed.backend,
+                stateKey: parsed.stateKey,
+                deviceId: parsed.deviceId,
+                device: updatedDevice,
+                appium: updatedAppium,
+                deleted: response.ok,
+                authority: "host-broker",
+                response,
+            },
+        },
+    };
+}
+
+async function proxyAppiumWebDriverRequest(ownerId: string, params: unknown, normalized: ReturnType<typeof normalizeBrokerOptions>) {
+    const parsed = validateAppiumRequestParams(params);
+    if (!parsed.ok) return appiumParamError(parsed);
+    let device: unknown;
+    try {
+        ({ device } = findOwnerAppiumDevice(ownerId, parsed));
+    } catch {
+        return { status: 413, payload: { ok: false, error: "owner-devices-file-too-large", backend: parsed.backend, stateKey: parsed.stateKey } };
+    }
+    if (!device) return ownerDeviceNotFound(ownerId, parsed.backend, parsed.deviceId);
+    const appium = device && typeof device === "object" && (device as { appium?: unknown }).appium && typeof (device as { appium?: unknown }).appium === "object"
+        ? (device as { appium: Record<string, unknown> }).appium
+        : null;
+    const serverUrl = brokerOwnedAppiumServerUrl(appium);
+    if (!appium || !serverUrl || typeof appium.sessionId !== "string") {
+        return { status: 400, payload: { ok: false, error: "missing-appium-session", ownerId, backend: parsed.backend, deviceId: parsed.deviceId } };
+    }
+    const response = await fetchAppiumJson(`${serverUrl}/session/${encodeURIComponent(appium.sessionId)}${parsed.path}`, {
+        method: parsed.method,
+        body: parsed.method === "GET" ? undefined : parsed.body,
+        timeoutMs: normalized.commandTimeoutMs,
+    });
+    return {
+        status: response.ok ? 200 : 502,
+        payload: {
+            ok: response.ok,
+            ...(response.ok ? {} : { error: "appium-request-failed" }),
+            result: {
+                ownerId,
+                backend: parsed.backend,
+                stateKey: parsed.stateKey,
+                deviceId: parsed.deviceId,
+                method: parsed.method,
+                path: parsed.path,
+                authority: "host-broker",
+                response,
+            },
+        },
+    };
+}
+
+async function handleBrokerRpc(ownerId: string, body: unknown, normalized: ReturnType<typeof normalizeBrokerOptions>, startedAt: string): Promise<BrokerRpcResult> {
     if (!body || typeof body !== "object" || Array.isArray(body)) {
         return { status: 400, payload: { ok: false, error: "invalid-rpc-body" } };
     }
@@ -1528,6 +1881,9 @@ function handleBrokerRpc(ownerId: string, body: unknown, normalized: ReturnType<
     if (method === "broker.appium.clear") return clearAppiumSession(ownerId, rpc.params);
     if (method === "broker.appium.start") return startAppiumServer(ownerId, rpc.params, normalized);
     if (method === "broker.appium.stop") return stopAppiumServer(ownerId, rpc.params);
+    if (method === "broker.appium.session.ensure") return ensureAppiumWebDriverSession(ownerId, rpc.params, normalized);
+    if (method === "broker.appium.session.delete") return deleteAppiumWebDriverSession(ownerId, rpc.params, normalized);
+    if (method === "broker.appium.request") return proxyAppiumWebDriverRequest(ownerId, rpc.params, normalized);
     return { status: 404, payload: { ok: false, error: "unknown-method", method } };
 }
 
@@ -1589,7 +1945,7 @@ export function createDeviceBrokerServer(options: DeviceBrokerOptions = {}): Ser
                 writeJson(res, body.status, { ok: false, error: body.error });
                 return;
             }
-            const result = handleBrokerRpc(ownerId, body.body, normalized, startedAt);
+            const result = await handleBrokerRpc(ownerId, body.body, normalized, startedAt);
             writeJson(res, result.status, result.payload);
             return;
         }

@@ -1,9 +1,40 @@
 import { mkdtempSync, readFileSync, rmSync } from "fs";
+import { createServer } from "http";
+import { AddressInfo } from "net";
 import { tmpdir } from "os";
 import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeviceBrokerServer } from "../device-lab-broker.js";
 import { cleanupOwner, close, listen, ownerRpcEndpoint, ownerRpcHeaders, writeBrokerDevices } from "./helpers/host-broker-test-fixture.js";
+
+async function createFakeAppiumServer(sessionId = "BROKER-SESSION-1", options: { deleteStatus?: number } = {}) {
+    const requests: Array<{ method: string; url: string; body: unknown }> = [];
+    const server = createServer((req, res) => {
+        let raw = "";
+        req.on("data", (chunk) => { raw += chunk; });
+        req.on("end", () => {
+            const body = raw ? JSON.parse(raw) : null;
+            requests.push({ method: req.method || "GET", url: req.url || "/", body });
+            const status = req.method === "DELETE" && req.url === `/session/${sessionId}` ? options.deleteStatus || 200 : 200;
+            res.writeHead(status, { "content-type": "application/json" });
+            if (req.method === "GET" && req.url === "/status") return res.end(JSON.stringify({ value: { ready: true } }));
+            if (req.method === "POST" && req.url === "/session") return res.end(JSON.stringify({ value: { sessionId, capabilities: body?.capabilities?.alwaysMatch || {} } }));
+            if (req.method === "GET" && req.url === `/session/${sessionId}`) return res.end(JSON.stringify({ value: { sessionId } }));
+            if (req.method === "GET" && req.url === `/session/${sessionId}/source`) return res.end(JSON.stringify({ value: "<AppiumAUT />" }));
+            if (req.method === "POST" && req.url === `/session/${sessionId}/actions`) return res.end(JSON.stringify({ value: null }));
+            if (req.method === "DELETE" && req.url === `/session/${sessionId}`) return res.end(JSON.stringify(status >= 400 ? { value: { error: "delete failed" } } : { value: null }));
+            res.end(JSON.stringify({ value: null }));
+        });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address() as AddressInfo;
+    return {
+        url: `http://127.0.0.1:${address.port}`,
+        port: address.port,
+        requests,
+        close: () => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())),
+    };
+}
 
 describe("device-lab host broker Appium session authority", () => {
     let originalHome: string | undefined;
@@ -285,6 +316,343 @@ describe("device-lab host broker Appium session authority", () => {
         }
     });
 
+    it("creates, reuses, proxies, and deletes broker-owned WebDriver sessions", async () => {
+        const ownerId = "7777888899990000";
+        const fakeAppium = await createFakeAppiumServer("ANDROID-BROKER-SESSION-1");
+        const commandRunner = vi.fn((command) => ({
+            mode: command.mode,
+            provider: command.provider,
+            executable: command.executable,
+            args: command.args,
+            status: 0,
+            pid: 88888,
+            stdout: "",
+            stderr: "",
+        }));
+        const server = createDeviceBrokerServer({
+            cwd: "/project/broker-appium-webdriver-test",
+            host: "127.0.0.1",
+            port: 0,
+            providerPaths: { appium: "/fake/appium" },
+            commandRunner,
+        });
+        const baseUrl = await listen(server);
+        const endpoint = ownerRpcEndpoint(baseUrl, ownerId);
+        const headers = ownerRpcHeaders(ownerId);
+        const root = writeBrokerDevices(ownerId, "android", [
+            { id: "pixel-owned", name: "Pixel Owned", status: "running", backend: "android-emulator", avdName: "Pixel_API", port: 5580, appium: null },
+        ]);
+
+        try {
+            const ensure = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.appium.session.ensure",
+                    params: { backend: "android-emulator", deviceId: "pixel-owned", port: fakeAppium.port },
+                }),
+            });
+            expect(ensure.status).toBe(200);
+            expect(await ensure.json()).toEqual(expect.objectContaining({
+                ok: true,
+                result: expect.objectContaining({
+                    created: true,
+                    reused: false,
+                    appium: expect.objectContaining({
+                        serverUrl: fakeAppium.url,
+                        serverPid: 88888,
+                        sessionId: "ANDROID-BROKER-SESSION-1",
+                        sessionCapabilities: expect.objectContaining({
+                            platformName: "Android",
+                            "appium:automationName": "UiAutomator2",
+                            "appium:deviceName": "Pixel Owned",
+                            "appium:udid": "emulator-5580",
+                            "appium:avd": "Pixel_API",
+                        }),
+                    }),
+                }),
+            }));
+            expect(commandRunner).toHaveBeenCalledWith(expect.objectContaining({
+                provider: "appium",
+                args: ["server", "--port", String(fakeAppium.port), "--base-path", "/"],
+            }), expect.anything());
+            expect(fakeAppium.requests.find((request) => request.method === "POST" && request.url === "/session")?.body).toEqual({
+                capabilities: {
+                    alwaysMatch: expect.objectContaining({
+                        platformName: "Android",
+                        "appium:automationName": "UiAutomator2",
+                        "appium:deviceName": "Pixel Owned",
+                    }),
+                },
+            });
+
+            const reuse = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.appium.session.ensure",
+                    params: { backend: "android-emulator", deviceId: "pixel-owned" },
+                }),
+            });
+            expect(reuse.status).toBe(200);
+            expect(await reuse.json()).toEqual(expect.objectContaining({
+                ok: true,
+                result: expect.objectContaining({ created: false, reused: true }),
+            }));
+
+            const source = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.appium.request",
+                    params: { backend: "android-emulator", deviceId: "pixel-owned", method: "GET", path: "/source" },
+                }),
+            });
+            expect(source.status).toBe(200);
+            expect(await source.json()).toEqual(expect.objectContaining({
+                ok: true,
+                result: expect.objectContaining({
+                    method: "GET",
+                    path: "/source",
+                    response: expect.objectContaining({ body: { value: "<AppiumAUT />" } }),
+                }),
+            }));
+
+            const deleteSession = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.appium.session.delete",
+                    params: { backend: "android-emulator", deviceId: "pixel-owned" },
+                }),
+            });
+            expect(deleteSession.status).toBe(200);
+            expect(await deleteSession.json()).toEqual(expect.objectContaining({
+                ok: true,
+                result: expect.objectContaining({ deleted: true }),
+            }));
+            const devicesFile = JSON.parse(readFileSync(join(root, "devices.json"), "utf8")) as { devices: Array<{ id: string; appium: { sessionId?: unknown } }> };
+            expect(devicesFile.devices.find((device) => device.id === "pixel-owned")?.appium.sessionId).toBeUndefined();
+            expect(fakeAppium.requests.map((request) => `${request.method} ${request.url}`)).toEqual(expect.arrayContaining([
+                "POST /session",
+                "GET /status",
+                "GET /session/ANDROID-BROKER-SESSION-1",
+                "GET /session/ANDROID-BROKER-SESSION-1/source",
+                "DELETE /session/ANDROID-BROKER-SESSION-1",
+            ]));
+        } finally {
+            await close(server);
+            await fakeAppium.close();
+            cleanupOwner(ownerId);
+        }
+    });
+
+    it("refuses WebDriver session/proxy calls for caller-recorded arbitrary Appium server URLs", async () => {
+        const ownerId = "8888999900001111";
+        const server = createDeviceBrokerServer({ cwd: "/project/broker-appium-ssrf-test", host: "127.0.0.1", port: 0 });
+        const baseUrl = await listen(server);
+        const endpoint = ownerRpcEndpoint(baseUrl, ownerId);
+        const headers = ownerRpcHeaders(ownerId);
+        writeBrokerDevices(ownerId, "android", [
+            {
+                id: "pixel-owned",
+                status: "running",
+                backend: "android-emulator",
+                appium: {
+                    authority: "host-broker",
+                    serverUrl: "http://169.254.169.254/latest",
+                    sessionId: "CALLER-SESSION",
+                },
+            },
+        ]);
+
+        try {
+            const request = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.appium.request",
+                    params: { backend: "android-emulator", deviceId: "pixel-owned", method: "GET", path: "/source" },
+                }),
+            });
+            expect(request.status).toBe(400);
+            expect(await request.json()).toEqual(expect.objectContaining({ ok: false, error: "missing-appium-session" }));
+
+            const deleteSession = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.appium.session.delete",
+                    params: { backend: "android-emulator", deviceId: "pixel-owned" },
+                }),
+            });
+            expect(deleteSession.status).toBe(200);
+            expect(await deleteSession.json()).toEqual(expect.objectContaining({
+                ok: true,
+                result: expect.objectContaining({ deleted: false }),
+            }));
+        } finally {
+            await close(server);
+            cleanupOwner(ownerId);
+        }
+    });
+
+    it("force-ensures a session by deleting the old broker-owned WebDriver session first", async () => {
+        const ownerId = "9999000011112222";
+        const fakeAppium = await createFakeAppiumServer("FORCED-SESSION-2");
+        const server = createDeviceBrokerServer({ cwd: "/project/broker-appium-force-session-test", host: "127.0.0.1", port: 0 });
+        const baseUrl = await listen(server);
+        const endpoint = ownerRpcEndpoint(baseUrl, ownerId);
+        const headers = ownerRpcHeaders(ownerId);
+        writeBrokerDevices(ownerId, "ios", [
+            {
+                id: "ios-owned",
+                status: "booted",
+                backend: "ios-simulator",
+                udid: "SIM-UDID-1",
+                appium: {
+                    authority: "host-broker",
+                    processOwner: "host-broker",
+                    startedBy: "broker.appium.start",
+                    serverUrl: `http://127.0.0.1:${fakeAppium.port}`,
+                    sessionId: "FORCED-SESSION-1",
+                },
+            },
+        ]);
+
+        try {
+            const ensure = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.appium.session.ensure",
+                    params: { backend: "ios-simulator", deviceId: "ios-owned", force: true },
+                }),
+            });
+            expect(ensure.status).toBe(200);
+            expect(await ensure.json()).toEqual(expect.objectContaining({
+                ok: true,
+                result: expect.objectContaining({
+                    created: true,
+                    appium: expect.objectContaining({ sessionId: "FORCED-SESSION-2" }),
+                }),
+            }));
+            expect(fakeAppium.requests.map((request) => `${request.method} ${request.url}`)).toEqual(expect.arrayContaining([
+                "DELETE /session/FORCED-SESSION-1",
+                "POST /session",
+            ]));
+        } finally {
+            await close(server);
+            await fakeAppium.close();
+            cleanupOwner(ownerId);
+        }
+    });
+
+    it("preserves WebDriver session metadata and does not create a replacement when force delete fails", async () => {
+        const ownerId = "1212121234343434";
+        const fakeAppium = await createFakeAppiumServer("FORCE-DELETE-FAIL", { deleteStatus: 500 });
+        const server = createDeviceBrokerServer({ cwd: "/project/broker-appium-force-delete-failure-test", host: "127.0.0.1", port: 0 });
+        const baseUrl = await listen(server);
+        const endpoint = ownerRpcEndpoint(baseUrl, ownerId);
+        const headers = ownerRpcHeaders(ownerId);
+        const root = writeBrokerDevices(ownerId, "ios", [
+            {
+                id: "ios-owned",
+                status: "booted",
+                backend: "ios-simulator",
+                udid: "SIM-UDID-2",
+                appium: {
+                    authority: "host-broker",
+                    processOwner: "host-broker",
+                    startedBy: "broker.appium.start",
+                    serverUrl: `http://127.0.0.1:${fakeAppium.port}`,
+                    sessionId: "FORCE-DELETE-FAIL",
+                    sessionCapabilities: { platformName: "iOS" },
+                },
+            },
+        ]);
+
+        try {
+            const ensure = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.appium.session.ensure",
+                    params: { backend: "ios-simulator", deviceId: "ios-owned", force: true },
+                }),
+            });
+            expect(ensure.status).toBe(502);
+            expect(await ensure.json()).toEqual(expect.objectContaining({
+                ok: false,
+                error: "appium-session-delete-failed",
+                result: expect.objectContaining({
+                    created: false,
+                    appium: expect.objectContaining({ sessionId: "FORCE-DELETE-FAIL" }),
+                }),
+            }));
+            expect(fakeAppium.requests.map((request) => `${request.method} ${request.url}`)).toEqual([
+                "DELETE /session/FORCE-DELETE-FAIL",
+            ]);
+            const devicesFile = JSON.parse(readFileSync(join(root, "devices.json"), "utf8")) as { devices: Array<{ id: string; appium: { sessionId?: unknown } }> };
+            expect(devicesFile.devices.find((device) => device.id === "ios-owned")?.appium.sessionId).toBe("FORCE-DELETE-FAIL");
+        } finally {
+            await close(server);
+            await fakeAppium.close();
+            cleanupOwner(ownerId);
+        }
+    });
+
+    it("preserves WebDriver session metadata when Appium session deletion fails", async () => {
+        const ownerId = "0000111122223333";
+        const fakeAppium = await createFakeAppiumServer("DELETE-FAIL-SESSION", { deleteStatus: 500 });
+        const server = createDeviceBrokerServer({ cwd: "/project/broker-appium-delete-failure-test", host: "127.0.0.1", port: 0 });
+        const baseUrl = await listen(server);
+        const endpoint = ownerRpcEndpoint(baseUrl, ownerId);
+        const headers = ownerRpcHeaders(ownerId);
+        const root = writeBrokerDevices(ownerId, "ios-device", [
+            {
+                id: "iphone-owned",
+                status: "attached",
+                backend: "ios-device",
+                udid: "REAL-UDID-2",
+                appium: {
+                    authority: "host-broker",
+                    processOwner: "host-broker",
+                    startedBy: "broker.appium.start",
+                    serverUrl: `http://127.0.0.1:${fakeAppium.port}`,
+                    sessionId: "DELETE-FAIL-SESSION",
+                    sessionCapabilities: { platformName: "iOS" },
+                },
+            },
+        ]);
+
+        try {
+            const deleteSession = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.appium.session.delete",
+                    params: { backend: "ios-device", deviceId: "iphone-owned" },
+                }),
+            });
+            expect(deleteSession.status).toBe(502);
+            expect(await deleteSession.json()).toEqual(expect.objectContaining({
+                ok: false,
+                error: "appium-session-delete-failed",
+                result: expect.objectContaining({
+                    deleted: false,
+                    appium: expect.objectContaining({ sessionId: "DELETE-FAIL-SESSION" }),
+                }),
+            }));
+            const devicesFile = JSON.parse(readFileSync(join(root, "devices.json"), "utf8")) as { devices: Array<{ id: string; appium: { sessionId?: unknown } }> };
+            expect(devicesFile.devices.find((device) => device.id === "iphone-owned")?.appium.sessionId).toBe("DELETE-FAIL-SESSION");
+        } finally {
+            await close(server);
+            await fakeAppium.close();
+            cleanupOwner(ownerId);
+        }
+    });
+
     it("records, reports, lists, and clears owner-scoped Android Appium metadata", async () => {
         const ownerId = "aaaabbbbccccdddd";
         const server = createDeviceBrokerServer({ cwd: "/project/broker-appium-test", host: "127.0.0.1", port: 0 });
@@ -452,6 +820,21 @@ describe("device-lab host broker Appium session authority", () => {
                 ownerId: ownerB,
             }));
 
+            const foreignEnsureSession = await fetch(endpointB, {
+                method: "POST",
+                headers: headersB,
+                body: JSON.stringify({
+                    method: "broker.appium.session.ensure",
+                    params: { backend: "ios-simulator", deviceId: "ios-owned", port: 8100 },
+                }),
+            });
+            expect(foreignEnsureSession.status).toBe(404);
+            expect(await foreignEnsureSession.json()).toEqual(expect.objectContaining({
+                ok: false,
+                error: "owner-device-not-found",
+                ownerId: ownerB,
+            }));
+
             const foreignClear = await fetch(endpointB, {
                 method: "POST",
                 headers: headersB,
@@ -540,6 +923,32 @@ describe("device-lab host broker Appium session authority", () => {
             });
             expect(invalidId.status).toBe(400);
             expect(await invalidId.json()).toEqual(expect.objectContaining({ ok: false, error: "invalid-appium-device-id" }));
+
+            const invalidRequestPath = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.appium.request",
+                    params: { backend: "android-device", deviceId: "phone-owned", method: "GET", path: "http://127.0.0.1:1/status" },
+                }),
+            });
+            expect(invalidRequestPath.status).toBe(400);
+            expect(await invalidRequestPath.json()).toEqual(expect.objectContaining({ ok: false, error: "invalid-appium-request-path" }));
+
+            const invalidRequestMethod = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.appium.request",
+                    params: { backend: "android-device", deviceId: "phone-owned", method: "PUT", path: "/source" },
+                }),
+            });
+            expect(invalidRequestMethod.status).toBe(400);
+            expect(await invalidRequestMethod.json()).toEqual(expect.objectContaining({
+                ok: false,
+                error: "invalid-appium-request-method",
+                allowed: ["GET", "POST", "DELETE"],
+            }));
         } finally {
             await close(server);
             cleanupOwner(ownerId);

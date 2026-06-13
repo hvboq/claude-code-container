@@ -1,3 +1,4 @@
+import { createServer } from "http";
 import { AddressInfo } from "net";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createDeviceBrokerServer } from "../device-lab-broker.js";
@@ -9,6 +10,32 @@ import {
     TIMEOUT,
     type DeviceLabMcpTestContext,
 } from "./helpers/device-lab-mcp-fixture.js";
+
+async function createFakeAppiumServer(sessionId = "MCP-BROKER-SESSION-1") {
+    const requests: Array<{ method: string; url: string; body: unknown }> = [];
+    const server = createServer((req, res) => {
+        let raw = "";
+        req.on("data", (chunk) => { raw += chunk; });
+        req.on("end", () => {
+            const body = raw ? JSON.parse(raw) : null;
+            requests.push({ method: req.method || "GET", url: req.url || "/", body });
+            res.writeHead(200, { "content-type": "application/json" });
+            if (req.method === "GET" && req.url === "/status") return res.end(JSON.stringify({ value: { ready: true } }));
+            if (req.method === "POST" && req.url === "/session") return res.end(JSON.stringify({ value: { sessionId } }));
+            if (req.method === "GET" && req.url === `/session/${sessionId}`) return res.end(JSON.stringify({ value: { sessionId } }));
+            if (req.method === "POST" && req.url === `/session/${sessionId}/actions`) return res.end(JSON.stringify({ value: null }));
+            if (req.method === "DELETE" && req.url === `/session/${sessionId}`) return res.end(JSON.stringify({ value: null }));
+            res.end(JSON.stringify({ value: null }));
+        });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address() as AddressInfo;
+    return {
+        port: address.port,
+        requests,
+        close: () => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())),
+    };
+}
 
 describe("device-lab MCP broker Appium routing", () => {
     let context: DeviceLabMcpTestContext;
@@ -43,6 +70,7 @@ describe("device-lab MCP broker Appium routing", () => {
         });
         await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
         const address = server.address() as AddressInfo;
+        const fakeAppium = await createFakeAppiumServer();
         const killSpy = vi.spyOn(process, "kill").mockImplementation(() => true);
         try {
             const echo = await client.callTool({
@@ -160,7 +188,7 @@ describe("device-lab MCP broker Appium routing", () => {
                     action: "start",
                     backend: "ios-device",
                     deviceId: "iphone-owned",
-                    appiumPort: 8101,
+                    appiumPort: fakeAppium.port,
                     hostCandidates: ["127.0.0.1"],
                     port: address.port,
                     timeoutMs: 500,
@@ -173,12 +201,85 @@ describe("device-lab MCP broker Appium routing", () => {
                     started: true,
                     session: null,
                     appium: expect.objectContaining({
-                        serverUrl: "http://127.0.0.1:8101",
+                        serverUrl: `http://127.0.0.1:${fakeAppium.port}`,
                         serverPid: 45678,
-                        port: 8101,
+                        port: fakeAppium.port,
                     }),
                 }),
             }));
+
+            const ensureSession = await client.callTool({
+                name: "device_broker_appium",
+                arguments: {
+                    action: "ensure-session",
+                    backend: "ios-device",
+                    deviceId: "iphone-owned",
+                    hostCandidates: ["127.0.0.1"],
+                    port: address.port,
+                    timeoutMs: 500,
+                },
+            });
+            expect(JSON.parse(((ensureSession.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
+                ok: true,
+                method: "broker.appium.session.ensure",
+                result: expect.objectContaining({
+                    created: true,
+                    appium: expect.objectContaining({
+                        sessionId: "MCP-BROKER-SESSION-1",
+                        sessionCapabilities: expect.objectContaining({
+                            platformName: "iOS",
+                            "appium:automationName": "XCUITest",
+                            "appium:udid": "REAL-UDID-1",
+                            "appium:realDevice": true,
+                        }),
+                    }),
+                }),
+            }));
+
+            const request = await client.callTool({
+                name: "device_broker_appium",
+                arguments: {
+                    action: "request",
+                    backend: "ios-device",
+                    deviceId: "iphone-owned",
+                    method: "POST",
+                    path: "/actions",
+                    body: { actions: [] },
+                    hostCandidates: ["127.0.0.1"],
+                    port: address.port,
+                    timeoutMs: 500,
+                },
+            });
+            expect(JSON.parse(((request.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
+                ok: true,
+                method: "broker.appium.request",
+                result: expect.objectContaining({
+                    path: "/actions",
+                    response: expect.objectContaining({ ok: true }),
+                }),
+            }));
+
+            const deleteSession = await client.callTool({
+                name: "device_broker_appium",
+                arguments: {
+                    action: "delete-session",
+                    backend: "ios-device",
+                    deviceId: "iphone-owned",
+                    hostCandidates: ["127.0.0.1"],
+                    port: address.port,
+                    timeoutMs: 500,
+                },
+            });
+            expect(JSON.parse(((deleteSession.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
+                ok: true,
+                method: "broker.appium.session.delete",
+                result: expect.objectContaining({ deleted: true }),
+            }));
+            expect(fakeAppium.requests.map((entry) => `${entry.method} ${entry.url}`)).toEqual(expect.arrayContaining([
+                "POST /session",
+                "POST /session/MCP-BROKER-SESSION-1/actions",
+                "DELETE /session/MCP-BROKER-SESSION-1",
+            ]));
 
             const stop = await client.callTool({
                 name: "device_broker_appium",
@@ -203,6 +304,7 @@ describe("device-lab MCP broker Appium routing", () => {
             expect(killSpy).toHaveBeenCalledWith(45678, "SIGTERM");
         } finally {
             killSpy.mockRestore();
+            await fakeAppium.close();
             await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
         }
     });
@@ -223,7 +325,7 @@ describe("device-lab MCP broker Appium routing", () => {
         expect(JSON.parse(((result.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
             ok: false,
             error: "invalid-appium-action",
-            allowed: ["status", "list", "record", "clear", "start", "stop"],
+            allowed: ["status", "list", "record", "clear", "start", "stop", "ensure-session", "delete-session", "request"],
             attempts: [],
         }));
     });
