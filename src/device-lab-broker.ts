@@ -736,7 +736,7 @@ function commandParamError(parsed: CommandParamError) {
     };
 }
 
-function validateAppiumParams(params: unknown, action: "status" | "record" | "clear"): AppiumParamError | AppiumParamSuccess {
+function validateAppiumParams(params: unknown, action: "status" | "record" | "clear" | "start" | "stop"): AppiumParamError | AppiumParamSuccess {
     if (!params || typeof params !== "object" || Array.isArray(params)) {
         return { ok: false, status: 400, error: "invalid-appium-params" };
     }
@@ -751,6 +751,46 @@ function validateAppiumParams(params: unknown, action: "status" | "record" | "cl
         return { ok: false, status: 400, error: action === "record" ? "invalid-device-id" : "invalid-appium-device-id" };
     }
     return { ok: true, backend, stateKey, deviceId };
+}
+
+function requestedAppiumPort(params: unknown) {
+    if (!params || typeof params !== "object" || Array.isArray(params)) return null;
+    const input = params as Record<string, unknown>;
+    const value = input.port ?? input.appiumPort ?? input.serverPort;
+    return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 65535 ? value : null;
+}
+
+function defaultAppiumPort(ownerId: string, backend: string, deviceId: string) {
+    const digest = createHash("sha256").update(`${ownerId}:${backend}:${deviceId}:appium`).digest();
+    return 20000 + digest.readUInt16BE(0) % 20000;
+}
+
+function appiumAutomationName(backend: string) {
+    return backend.startsWith("android") ? "UiAutomator2" : "XCUITest";
+}
+
+function appiumProviderName(backend: string) {
+    return backend.startsWith("android") ? "appium-uiautomator2" : "appium-xcuitest";
+}
+
+function brokerOwnedAppiumPid(appium: unknown) {
+    if (!appium || typeof appium !== "object") return null;
+    const metadata = appium as { serverPid?: unknown; processOwner?: unknown; startedBy?: unknown };
+    if (metadata.processOwner !== "host-broker" && metadata.startedBy !== "broker.appium.start") return null;
+    return typeof metadata.serverPid === "number" && Number.isInteger(metadata.serverPid) && metadata.serverPid > 0
+        ? metadata.serverPid
+        : null;
+}
+
+function terminateBrokerOwnedAppium(appium: unknown) {
+    const serverPid = brokerOwnedAppiumPid(appium);
+    if (!serverPid) return { attempted: false, ok: true };
+    try {
+        process.kill(serverPid, "SIGTERM");
+        return { attempted: true, ok: true };
+    } catch (error) {
+        return { attempted: true, ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
 }
 
 function validateAppiumListParams(params: unknown): AppiumParamError | AppiumListParamSuccess {
@@ -1301,6 +1341,149 @@ function clearAppiumSession(ownerId: string, params: unknown) {
     };
 }
 
+function startAppiumServer(ownerId: string, params: unknown, normalized: ReturnType<typeof normalizeBrokerOptions>) {
+    const parsed = validateAppiumParams(params, "start");
+    if (!parsed.ok) return appiumParamError(parsed);
+    let devices: unknown[];
+    try {
+        devices = readOwnerDevices(ownerId, parsed.stateKey);
+    } catch {
+        return { status: 413, payload: { ok: false, error: "owner-devices-file-too-large", backend: parsed.backend, stateKey: parsed.stateKey } };
+    }
+    const device = devices.find((candidate) => candidate && typeof candidate === "object" && (candidate as { id?: unknown }).id === parsed.deviceId);
+    if (!device) return ownerDeviceNotFound(ownerId, parsed.backend, parsed.deviceId);
+    const existingAppium = device && typeof device === "object" ? (device as { appium?: unknown }).appium : null;
+    const force = (params as { force?: unknown })?.force === true;
+    if (existingAppium && typeof existingAppium === "object" && !force) {
+        return {
+            status: 200,
+            payload: {
+                ok: true,
+                result: {
+                    ownerId,
+                    backend: parsed.backend,
+                    stateKey: parsed.stateKey,
+                    deviceId: parsed.deviceId,
+                    device,
+                    appium: existingAppium,
+                    started: false,
+                    reused: true,
+                    authority: "host-broker",
+                },
+            },
+        };
+    }
+    const replaced = force ? terminateBrokerOwnedAppium(existingAppium) : { attempted: false, ok: true };
+    const record = device as Record<string, unknown>;
+    const port = requestedAppiumPort(params) || (typeof record.appiumPort === "number" ? record.appiumPort : null) || defaultAppiumPort(ownerId, parsed.backend, parsed.deviceId);
+    const serverUrl = `http://127.0.0.1:${port}`;
+    const command: ProviderCommand = {
+        mode: "detached",
+        provider: "appium",
+        executable: executableFor("appium", normalized),
+        args: ["server", "--port", String(port), "--base-path", "/"],
+    };
+    const execution = normalized.commandRunner(command, {
+        timeoutMs: normalized.commandTimeoutMs,
+        outputLimit: DEVICE_BROKER_COMMAND_OUTPUT_LIMIT,
+    });
+    if (!commandSucceeded(execution)) {
+        return {
+            status: 502,
+            payload: {
+                ok: false,
+                error: "appium-server-start-failed",
+                ownerId,
+                backend: parsed.backend,
+                deviceId: parsed.deviceId,
+                execution,
+            },
+        };
+    }
+    const appium = {
+        authority: "host-broker",
+        processOwner: "host-broker",
+        startedBy: "broker.appium.start",
+        serverUrl,
+        serverPid: execution.pid ?? null,
+        port,
+        automationName: appiumAutomationName(parsed.backend),
+        provider: appiumProviderName(parsed.backend),
+        physical: parsed.backend.endsWith("-device"),
+        updatedAt: new Date().toISOString(),
+    };
+    const updatedDevices = devices.map((candidate) => {
+        if (candidate && typeof candidate === "object" && (candidate as { id?: unknown }).id === parsed.deviceId) {
+            return {
+                ...(candidate as Record<string, unknown>),
+                appium,
+                appiumPort: port,
+                updatedAt: appium.updatedAt,
+            };
+        }
+        return candidate;
+    });
+    writeOwnerDevices(ownerId, parsed.stateKey, updatedDevices);
+    return {
+        status: 200,
+        payload: {
+            ok: true,
+            result: {
+                ownerId,
+                backend: parsed.backend,
+                stateKey: parsed.stateKey,
+                deviceId: parsed.deviceId,
+                appium,
+                started: true,
+                reused: false,
+                replaced,
+                authority: "host-broker",
+                execution,
+                session: null,
+            },
+        },
+    };
+}
+
+function stopAppiumServer(ownerId: string, params: unknown) {
+    const parsed = validateAppiumParams(params, "stop");
+    if (!parsed.ok) return appiumParamError(parsed);
+    let devices: unknown[];
+    try {
+        devices = readOwnerDevices(ownerId, parsed.stateKey);
+    } catch {
+        return { status: 413, payload: { ok: false, error: "owner-devices-file-too-large", backend: parsed.backend, stateKey: parsed.stateKey } };
+    }
+    const device = devices.find((candidate) => candidate && typeof candidate === "object" && (candidate as { id?: unknown }).id === parsed.deviceId);
+    if (!device) return ownerDeviceNotFound(ownerId, parsed.backend, parsed.deviceId);
+    const appium = device && typeof device === "object" ? (device as { appium?: unknown }).appium : null;
+    const signal = terminateBrokerOwnedAppium(appium);
+    const updatedAt = new Date().toISOString();
+    const updatedDevices = devices.map((candidate) => {
+        if (candidate && typeof candidate === "object" && (candidate as { id?: unknown }).id === parsed.deviceId) {
+            return { ...(candidate as Record<string, unknown>), appium: null, updatedAt };
+        }
+        return candidate;
+    });
+    writeOwnerDevices(ownerId, parsed.stateKey, updatedDevices);
+    return {
+        status: 200,
+        payload: {
+            ok: true,
+            result: {
+                ownerId,
+                backend: parsed.backend,
+                stateKey: parsed.stateKey,
+                deviceId: parsed.deviceId,
+                stopped: true,
+                stalePid: signal.attempted && !signal.ok,
+                signal,
+                authority: "host-broker",
+            },
+        },
+    };
+}
+
 function handleBrokerRpc(ownerId: string, body: unknown, normalized: ReturnType<typeof normalizeBrokerOptions>, startedAt: string): BrokerRpcResult {
     if (!body || typeof body !== "object" || Array.isArray(body)) {
         return { status: 400, payload: { ok: false, error: "invalid-rpc-body" } };
@@ -1343,6 +1526,8 @@ function handleBrokerRpc(ownerId: string, body: unknown, normalized: ReturnType<
     if (method === "broker.appium.list") return appiumSessionList(ownerId, rpc.params);
     if (method === "broker.appium.record") return recordAppiumSession(ownerId, rpc.params);
     if (method === "broker.appium.clear") return clearAppiumSession(ownerId, rpc.params);
+    if (method === "broker.appium.start") return startAppiumServer(ownerId, rpc.params, normalized);
+    if (method === "broker.appium.stop") return stopAppiumServer(ownerId, rpc.params);
     return { status: 404, payload: { ok: false, error: "unknown-method", method } };
 }
 

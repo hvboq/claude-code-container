@@ -178,15 +178,18 @@ should live in the host broker namespace so deleting or recreating the CCC
 container cannot lose the process owner and leave a host process behind.
 
 Current implementation note: the host broker exposes `broker.appium.status`,
-`broker.appium.list`, `broker.appium.record`, and `broker.appium.clear` for
-Android emulator, Android real device, iOS Simulator, and iOS real-device
-backends. The MCP exposes this through `device_broker_appium`, so AI agents can
-inspect and mutate owner-scoped Appium session metadata in the host broker
-namespace without starting devices by default. Some direct-provider mobile paths
-still start Appium from the in-container MCP process as a compatibility bridge
-for fake-provider tests and explicitly reachable transports. Remaining work is
-to move actual Appium process launch/WebDriver proxying for host-backed mobile
-automation behind the broker as well.
+`broker.appium.list`, `broker.appium.record`, `broker.appium.clear`,
+`broker.appium.start`, and `broker.appium.stop` for Android emulator, Android
+real device, iOS Simulator, and iOS real-device backends. The MCP exposes this
+through `device_broker_appium`, so AI agents can inspect and mutate
+owner-scoped Appium server/session metadata in the host broker namespace without
+starting devices by default. `start` launches an owner-scoped Appium server
+process through the broker command runner and records server metadata; it does
+not create a WebDriver session. Some direct-provider mobile paths still start
+Appium from the in-container MCP process as a compatibility bridge for
+fake-provider tests and explicitly reachable transports. Remaining work is to
+move WebDriver session creation/proxying for host-backed mobile automation
+behind the broker as well.
 
 ## Per-container isolation
 
@@ -612,11 +615,11 @@ Appium Android layer status:
   Appium.
 - Mobile tools operate through owner-scoped Android device definitions and
   return missing-prerequisite diagnostics when Appium/adb are unavailable.
-- Host-backed Android emulator and physical-device Appium session metadata can
-  now be recorded, listed, inspected, and cleared through the host broker. The
-  remaining gap is broker-owned Appium process launch and WebDriver proxying;
-  the container-local Appium dependency remains an explicit fallback when the
-  device transport is reachable from the container.
+- Host-backed Android emulator and physical-device Appium server metadata can
+  now be started, stopped, recorded, listed, inspected, and cleared through the
+  host broker. The remaining gap is broker-owned WebDriver session creation and
+  proxying; the container-local Appium dependency remains an explicit fallback
+  when the device transport is reachable from the container.
 
 AVD provisioning hardening status:
 
@@ -761,12 +764,12 @@ iOS Appium/XCUITest foundation status:
   `xcrun`, Appium, the XCUITest driver, or `xcodebuild` are unavailable.
 - Tests cover both Linux missing-prerequisite diagnostics and fake
   Appium/XCUITest discovery without requiring real macOS, Xcode, or Appium.
-- iOS and iOS Simulator Appium/XCUITest session metadata can now be recorded,
-  listed, inspected, and cleared through the host broker because Xcode,
-  Simulator, WebDriverAgent, and device trust state are host resources. The
-  remaining gap is broker-owned Appium process launch and WebDriver proxying on
-  macOS; container-local Appium remains a compatibility bridge for tests and
-  explicitly reachable transports.
+- iOS and iOS Simulator Appium/XCUITest server metadata can now be started,
+  stopped, recorded, listed, inspected, and cleared through the host broker
+  because Xcode, Simulator, WebDriverAgent, and device trust state are host
+  resources. The remaining gap is broker-owned WebDriver session creation and
+  proxying on macOS; container-local Appium remains a compatibility bridge for
+  tests and explicitly reachable transports.
 
 Physical iOS device attachment status:
 

@@ -683,6 +683,8 @@ export async function brokerAppium(options = {}) {
         list: "broker.appium.list",
         record: "broker.appium.record",
         clear: "broker.appium.clear",
+        start: "broker.appium.start",
+        stop: "broker.appium.stop",
     };
     const method = methodByAction[action];
     if (!method) {
@@ -708,6 +710,7 @@ export async function brokerAppium(options = {}) {
             automationName: options.automationName,
             provider: options.provider,
             physical: options.physical,
+            force: options.force,
         },
     });
 }

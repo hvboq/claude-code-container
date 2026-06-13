@@ -1,5 +1,5 @@
 import { AddressInfo } from "net";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createDeviceBrokerServer } from "../device-lab-broker.js";
 import { writeBrokerDevices } from "./helpers/host-broker-test-fixture.js";
 import {
@@ -29,9 +29,21 @@ describe("device-lab MCP broker Appium routing", () => {
             host: "127.0.0.1",
             port: 0,
             startedAt: "2026-01-01T00:00:00.000Z",
+            providerPaths: { appium: "/fake/appium" },
+            commandRunner: vi.fn((command) => ({
+                mode: command.mode,
+                provider: command.provider,
+                executable: command.executable,
+                args: command.args,
+                status: 0,
+                pid: 45678,
+                stdout: "",
+                stderr: "",
+            })),
         });
         await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
         const address = server.address() as AddressInfo;
+        const killSpy = vi.spyOn(process, "kill").mockImplementation(() => true);
         try {
             const echo = await client.callTool({
                 name: "device_broker_rpc",
@@ -141,7 +153,56 @@ describe("device-lab MCP broker Appium routing", () => {
                 method: "broker.appium.clear",
                 result: expect.objectContaining({ cleared: true, authority: "host-broker" }),
             }));
+
+            const start = await client.callTool({
+                name: "device_broker_appium",
+                arguments: {
+                    action: "start",
+                    backend: "ios-device",
+                    deviceId: "iphone-owned",
+                    appiumPort: 8101,
+                    hostCandidates: ["127.0.0.1"],
+                    port: address.port,
+                    timeoutMs: 500,
+                },
+            });
+            expect(JSON.parse(((start.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
+                ok: true,
+                method: "broker.appium.start",
+                result: expect.objectContaining({
+                    started: true,
+                    session: null,
+                    appium: expect.objectContaining({
+                        serverUrl: "http://127.0.0.1:8101",
+                        serverPid: 45678,
+                        port: 8101,
+                    }),
+                }),
+            }));
+
+            const stop = await client.callTool({
+                name: "device_broker_appium",
+                arguments: {
+                    action: "stop",
+                    backend: "ios-device",
+                    deviceId: "iphone-owned",
+                    hostCandidates: ["127.0.0.1"],
+                    port: address.port,
+                    timeoutMs: 500,
+                },
+            });
+            expect(JSON.parse(((stop.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
+                ok: true,
+                method: "broker.appium.stop",
+                result: expect.objectContaining({
+                    stopped: true,
+                    stalePid: false,
+                    signal: { attempted: true, ok: true },
+                }),
+            }));
+            expect(killSpy).toHaveBeenCalledWith(45678, "SIGTERM");
         } finally {
+            killSpy.mockRestore();
             await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
         }
     });
@@ -162,7 +223,7 @@ describe("device-lab MCP broker Appium routing", () => {
         expect(JSON.parse(((result.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
             ok: false,
             error: "invalid-appium-action",
-            allowed: ["status", "list", "record", "clear"],
+            allowed: ["status", "list", "record", "clear", "start", "stop"],
             attempts: [],
         }));
     });
