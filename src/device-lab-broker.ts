@@ -24,6 +24,12 @@ const DEVICE_BROKER_COMMAND_BACKENDS = new Map([
     ["windows-sandbox", "windows"],
     ["macos-vm", "macos"],
 ]);
+const DEVICE_BROKER_APPIUM_BACKENDS = new Map([
+    ["android-emulator", "android"],
+    ["android-device", "android-device"],
+    ["ios-simulator", "ios"],
+    ["ios-device", "ios-device"],
+]);
 const DEVICE_BROKER_LIFECYCLE_COMMANDS = new Set(["device_status", "device_start", "device_stop", "device_delete"]);
 const LIFECYCLE_METHOD_RE = /^(device|mobile)\./;
 
@@ -58,6 +64,19 @@ type CommandParamSuccess = {
     force: boolean;
     dryRun: boolean;
 };
+type AppiumParamError = { ok: false; status: number; error: string; allowed?: string[] };
+type AppiumParamSuccess = {
+    ok: true;
+    backend: string;
+    stateKey: string;
+    deviceId: string;
+};
+type AppiumListParamSuccess = {
+    ok: true;
+    backend: string;
+    stateKey: string;
+};
+type AppiumMetadataResult = { ok: true; appium: Record<string, unknown> } | { ok: false; status: number; error: string };
 type AttachParamError = { ok: false; status: number; error: string; allowed?: string[] };
 type AttachParamSuccess = {
     ok: true;
@@ -717,6 +736,113 @@ function commandParamError(parsed: CommandParamError) {
     };
 }
 
+function validateAppiumParams(params: unknown, action: "status" | "record" | "clear"): AppiumParamError | AppiumParamSuccess {
+    if (!params || typeof params !== "object" || Array.isArray(params)) {
+        return { ok: false, status: 400, error: "invalid-appium-params" };
+    }
+    const input = params as Record<string, unknown>;
+    const backend = typeof input.backend === "string" ? input.backend : "";
+    const stateKey = DEVICE_BROKER_APPIUM_BACKENDS.get(backend);
+    if (!stateKey) {
+        return { ok: false, status: 400, error: "invalid-appium-backend", allowed: [...DEVICE_BROKER_APPIUM_BACKENDS.keys()] };
+    }
+    const deviceId = typeof input.deviceId === "string" ? input.deviceId.trim() : "";
+    if (!deviceId || deviceId.length > 128 || /[^a-zA-Z0-9._:-]/.test(deviceId)) {
+        return { ok: false, status: 400, error: action === "record" ? "invalid-device-id" : "invalid-appium-device-id" };
+    }
+    return { ok: true, backend, stateKey, deviceId };
+}
+
+function validateAppiumListParams(params: unknown): AppiumParamError | AppiumListParamSuccess {
+    if (!params || typeof params !== "object" || Array.isArray(params)) {
+        return { ok: false, status: 400, error: "invalid-appium-params" };
+    }
+    const input = params as Record<string, unknown>;
+    const backend = typeof input.backend === "string" ? input.backend : "";
+    const stateKey = DEVICE_BROKER_APPIUM_BACKENDS.get(backend);
+    if (!stateKey) {
+        return { ok: false, status: 400, error: "invalid-appium-backend", allowed: [...DEVICE_BROKER_APPIUM_BACKENDS.keys()] };
+    }
+    return { ok: true, backend, stateKey };
+}
+
+function appiumParamError(parsed: AppiumParamError) {
+    return {
+        status: parsed.status,
+        payload: {
+            ok: false,
+            error: parsed.error,
+            ...(parsed.allowed ? { allowed: parsed.allowed } : {}),
+        },
+    };
+}
+
+function stringMetadataField(input: Record<string, unknown>, name: string, maxLength: number) {
+    const value = input[name];
+    if (value === undefined || value === null) return undefined;
+    if (typeof value !== "string") return null;
+    const trimmed = value.trim();
+    if (!trimmed || trimmed.length > maxLength || /[\u0000-\u001f]/.test(trimmed)) return null;
+    return trimmed;
+}
+
+function numberMetadataField(input: Record<string, unknown>, name: string, min: number, max: number) {
+    const value = input[name];
+    if (value === undefined || value === null) return undefined;
+    if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) return null;
+    return value;
+}
+
+function appiumMetadata(params: unknown): AppiumMetadataResult {
+    if (!params || typeof params !== "object" || Array.isArray(params)) {
+        return { ok: false, status: 400, error: "invalid-appium-params" };
+    }
+    const root = params as Record<string, unknown>;
+    const nested = root.appium && typeof root.appium === "object" && !Array.isArray(root.appium)
+        ? root.appium as Record<string, unknown>
+        : null;
+    const input = nested ? { ...root, ...nested } : root;
+    const serverUrl = stringMetadataField(input, "serverUrl", 2048);
+    if (serverUrl === null) return { ok: false, status: 400, error: "invalid-appium-server-url" };
+    if (serverUrl !== undefined) {
+        try {
+            const parsed = new URL(serverUrl);
+            if (!["http:", "https:"].includes(parsed.protocol)) return { ok: false, status: 400, error: "invalid-appium-server-url" };
+        } catch {
+            return { ok: false, status: 400, error: "invalid-appium-server-url" };
+        }
+    }
+    const sessionId = stringMetadataField(input, "sessionId", 512);
+    if (sessionId === null) return { ok: false, status: 400, error: "invalid-appium-session-id" };
+    const automationName = stringMetadataField(input, "automationName", 128);
+    if (automationName === null) return { ok: false, status: 400, error: "invalid-appium-automation-name" };
+    const provider = stringMetadataField(input, "provider", 128);
+    if (provider === null) return { ok: false, status: 400, error: "invalid-appium-provider" };
+    const serverPid = numberMetadataField(input, "serverPid", 1, Number.MAX_SAFE_INTEGER);
+    if (serverPid === null) return { ok: false, status: 400, error: "invalid-appium-server-pid" };
+    const port = numberMetadataField(input, "port", 1, 65535);
+    if (port === null) return { ok: false, status: 400, error: "invalid-appium-port" };
+    const physical = input.physical;
+    if (physical !== undefined && typeof physical !== "boolean") {
+        return { ok: false, status: 400, error: "invalid-appium-physical" };
+    }
+    const metadata: Record<string, unknown> = {
+        authority: "host-broker",
+        updatedAt: new Date().toISOString(),
+    };
+    if (serverUrl !== undefined) metadata.serverUrl = serverUrl;
+    if (sessionId !== undefined) metadata.sessionId = sessionId;
+    if (automationName !== undefined) metadata.automationName = automationName;
+    if (provider !== undefined) metadata.provider = provider;
+    if (serverPid !== undefined) metadata.serverPid = serverPid;
+    if (port !== undefined) metadata.port = port;
+    if (physical !== undefined) metadata.physical = physical;
+    if (!metadata.serverUrl && !metadata.sessionId && !metadata.serverPid && !metadata.port) {
+        return { ok: false, status: 400, error: "missing-appium-metadata" };
+    }
+    return { ok: true, appium: metadata };
+}
+
 function field(device: unknown, name: string): string | null {
     if (!device || typeof device !== "object") return null;
     const value = (device as Record<string, unknown>)[name];
@@ -1017,6 +1143,164 @@ function lifecycleCommandInvoke(ownerId: string, params: unknown, normalized: Re
     };
 }
 
+function ownerDeviceNotFound(ownerId: string, backend: string, deviceId: string) {
+    return {
+        status: 404,
+        payload: {
+            ok: false,
+            error: "owner-device-not-found",
+            ownerId,
+            backend,
+            deviceId,
+        },
+    };
+}
+
+function appiumSessionStatus(ownerId: string, params: unknown) {
+    const parsed = validateAppiumParams(params, "status");
+    if (!parsed.ok) return appiumParamError(parsed);
+    let devices: unknown[];
+    try {
+        devices = readOwnerDevices(ownerId, parsed.stateKey);
+    } catch {
+        return { status: 413, payload: { ok: false, error: "owner-devices-file-too-large", backend: parsed.backend, stateKey: parsed.stateKey } };
+    }
+    const device = devices.find((candidate) => candidate && typeof candidate === "object" && (candidate as { id?: unknown }).id === parsed.deviceId);
+    if (!device) return ownerDeviceNotFound(ownerId, parsed.backend, parsed.deviceId);
+    const appium = device && typeof device === "object" ? (device as { appium?: unknown }).appium ?? null : null;
+    return {
+        status: 200,
+        payload: {
+            ok: true,
+            result: {
+                ownerId,
+                backend: parsed.backend,
+                stateKey: parsed.stateKey,
+                deviceId: parsed.deviceId,
+                device,
+                appium,
+                authority: "host-broker",
+            },
+        },
+    };
+}
+
+function appiumSessionList(ownerId: string, params: unknown) {
+    const parsed = validateAppiumListParams(params);
+    if (!parsed.ok) return appiumParamError(parsed);
+    let devices: unknown[];
+    try {
+        devices = readOwnerDevices(ownerId, parsed.stateKey);
+    } catch {
+        return { status: 413, payload: { ok: false, error: "owner-devices-file-too-large", backend: parsed.backend, stateKey: parsed.stateKey } };
+    }
+    const sessions = devices
+        .filter((device) => device && typeof device === "object")
+        .map((device) => {
+            const record = device as Record<string, unknown>;
+            return {
+                deviceId: record.id,
+                status: record.status ?? null,
+                appium: record.appium ?? null,
+            };
+        })
+        .filter((session) => typeof session.deviceId === "string");
+    return {
+        status: 200,
+        payload: {
+            ok: true,
+            result: {
+                ownerId,
+                backend: parsed.backend,
+                stateKey: parsed.stateKey,
+                authority: "host-broker",
+                sessions,
+            },
+        },
+    };
+}
+
+function recordAppiumSession(ownerId: string, params: unknown) {
+    const parsed = validateAppiumParams(params, "record");
+    if (!parsed.ok) return appiumParamError(parsed);
+    const metadata = appiumMetadata(params);
+    if (!metadata.ok) return { status: metadata.status, payload: { ok: false, error: metadata.error } };
+    let devices: unknown[];
+    try {
+        devices = readOwnerDevices(ownerId, parsed.stateKey);
+    } catch {
+        return { status: 413, payload: { ok: false, error: "owner-devices-file-too-large", backend: parsed.backend, stateKey: parsed.stateKey } };
+    }
+    let updatedDevice: unknown = null;
+    const updatedDevices = devices.map((candidate) => {
+        if (candidate && typeof candidate === "object" && (candidate as { id?: unknown }).id === parsed.deviceId) {
+            const record = candidate as Record<string, unknown>;
+            updatedDevice = {
+                ...record,
+                appium: metadata.appium,
+                appiumPort: metadata.appium.port ?? record.appiumPort,
+                updatedAt: metadata.appium.updatedAt,
+            };
+            return updatedDevice;
+        }
+        return candidate;
+    });
+    if (!updatedDevice) return ownerDeviceNotFound(ownerId, parsed.backend, parsed.deviceId);
+    writeOwnerDevices(ownerId, parsed.stateKey, updatedDevices);
+    return {
+        status: 200,
+        payload: {
+            ok: true,
+            result: {
+                ownerId,
+                backend: parsed.backend,
+                stateKey: parsed.stateKey,
+                deviceId: parsed.deviceId,
+                device: updatedDevice,
+                appium: metadata.appium,
+                authority: "host-broker",
+            },
+        },
+    };
+}
+
+function clearAppiumSession(ownerId: string, params: unknown) {
+    const parsed = validateAppiumParams(params, "clear");
+    if (!parsed.ok) return appiumParamError(parsed);
+    let devices: unknown[];
+    try {
+        devices = readOwnerDevices(ownerId, parsed.stateKey);
+    } catch {
+        return { status: 413, payload: { ok: false, error: "owner-devices-file-too-large", backend: parsed.backend, stateKey: parsed.stateKey } };
+    }
+    let updatedDevice: unknown = null;
+    const updatedAt = new Date().toISOString();
+    const updatedDevices = devices.map((candidate) => {
+        if (candidate && typeof candidate === "object" && (candidate as { id?: unknown }).id === parsed.deviceId) {
+            updatedDevice = { ...(candidate as Record<string, unknown>), appium: null, updatedAt };
+            return updatedDevice;
+        }
+        return candidate;
+    });
+    if (!updatedDevice) return ownerDeviceNotFound(ownerId, parsed.backend, parsed.deviceId);
+    writeOwnerDevices(ownerId, parsed.stateKey, updatedDevices);
+    return {
+        status: 200,
+        payload: {
+            ok: true,
+            result: {
+                ownerId,
+                backend: parsed.backend,
+                stateKey: parsed.stateKey,
+                deviceId: parsed.deviceId,
+                device: updatedDevice,
+                cleared: true,
+                authority: "host-broker",
+            },
+        },
+    };
+}
+
 function handleBrokerRpc(ownerId: string, body: unknown, normalized: ReturnType<typeof normalizeBrokerOptions>, startedAt: string): BrokerRpcResult {
     if (!body || typeof body !== "object" || Array.isArray(body)) {
         return { status: 400, payload: { ok: false, error: "invalid-rpc-body" } };
@@ -1055,6 +1339,10 @@ function handleBrokerRpc(ownerId: string, body: unknown, normalized: ReturnType<
     if (method === "broker.physical.list") return listAttachedPhysicalDevices(ownerId, rpc.params);
     if (method === "broker.command.plan") return lifecycleCommandPlan(ownerId, rpc.params, normalized);
     if (method === "broker.command.invoke") return lifecycleCommandInvoke(ownerId, rpc.params, normalized);
+    if (method === "broker.appium.status") return appiumSessionStatus(ownerId, rpc.params);
+    if (method === "broker.appium.list") return appiumSessionList(ownerId, rpc.params);
+    if (method === "broker.appium.record") return recordAppiumSession(ownerId, rpc.params);
+    if (method === "broker.appium.clear") return clearAppiumSession(ownerId, rpc.params);
     return { status: 404, payload: { ok: false, error: "unknown-method", method } };
 }
 

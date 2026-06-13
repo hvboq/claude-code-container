@@ -30,6 +30,7 @@ describe("device-lab MCP foundation and definitions", () => {
         expect(names).toContain("device_broker_lease");
         expect(names).toContain("device_broker_attach");
         expect(names).toContain("device_broker_command");
+        expect(names).toContain("device_broker_appium");
         expect(names).toContain("device_list");
         expect(names).toContain("device_inventory");
         expect(names).toContain("device_wireless");
@@ -163,6 +164,18 @@ describe("device-lab MCP foundation and definitions", () => {
             properties: expect.objectContaining({
                 action: expect.objectContaining({ enum: ["plan", "invoke"] }),
                 command: expect.objectContaining({ enum: ["device_status", "device_start", "device_stop", "device_delete"] }),
+                hostCandidates: expect.objectContaining({ maxItems: 8 }),
+                timeoutMs: expect.objectContaining({ maximum: 2000 }),
+                autolaunch: expect.objectContaining({ type: "boolean" }),
+            }),
+        }));
+        const brokerAppiumTool = result.tools.find((tool) => tool.name === "device_broker_appium");
+        expect(brokerAppiumTool?.inputSchema).toEqual(expect.objectContaining({
+            required: ["action", "backend"],
+            properties: expect.objectContaining({
+                action: expect.objectContaining({ enum: ["status", "record", "clear", "list"] }),
+                backend: expect.objectContaining({ enum: ["android-emulator", "android-device", "ios-simulator", "ios-device"] }),
+                appiumPort: expect.objectContaining({ maximum: 65535 }),
                 hostCandidates: expect.objectContaining({ maxItems: 8 }),
                 timeoutMs: expect.objectContaining({ maximum: 2000 }),
                 autolaunch: expect.objectContaining({ type: "boolean" }),

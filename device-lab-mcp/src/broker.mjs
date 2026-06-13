@@ -676,6 +676,42 @@ export async function brokerCommand(options = {}) {
     });
 }
 
+export async function brokerAppium(options = {}) {
+    const action = typeof options.action === "string" ? options.action : "";
+    const methodByAction = {
+        status: "broker.appium.status",
+        list: "broker.appium.list",
+        record: "broker.appium.record",
+        clear: "broker.appium.clear",
+    };
+    const method = methodByAction[action];
+    if (!method) {
+        return {
+            ok: false,
+            ownerId: ownerId(),
+            error: "invalid-appium-action",
+            allowed: Object.keys(methodByAction),
+            attempts: [],
+        };
+    }
+    return brokerRpcRequest({
+        ...options,
+        method,
+        params: {
+            backend: options.backend,
+            deviceId: options.deviceId,
+            appium: options.appium,
+            serverUrl: options.serverUrl,
+            sessionId: options.sessionId,
+            serverPid: options.serverPid,
+            port: options.appiumPort ?? options.serverPort,
+            automationName: options.automationName,
+            provider: options.provider,
+            physical: options.physical,
+        },
+    });
+}
+
 export async function brokerStatus(options = {}) {
     const owner = ownerId();
     const root = brokerStateRoot();
