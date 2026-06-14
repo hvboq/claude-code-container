@@ -3,7 +3,7 @@ import { spawn } from "child_process";
 import { accessSync, chmodSync, closeSync, constants as fsConstants, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "fs";
 import { homedir } from "os";
 import { join } from "path";
-import { ownerId } from "./context.mjs";
+import { ownerId, PACKAGE_ROOT } from "./context.mjs";
 
 const HOST_CANDIDATES = [
     "host.docker.internal",
@@ -32,6 +32,72 @@ function brokerRuntimeFile() {
 
 function brokerLogsRoot() {
     return join(brokerStateRoot(), "broker", "logs");
+}
+
+function brokerPersistence(owner = ownerId()) {
+    const root = brokerStateRoot();
+    const ownerRoot = join(root, "owners", owner);
+    const backendStateKeys = ["android", "android-device", "ios", "ios-device", "windows", "macos"];
+    return {
+        root,
+        durableAcrossContainerRecreation: true,
+        environmentVariablesRequired: false,
+        ownerScoped: {
+            ownerRoot,
+            backendRoots: Object.fromEntries(backendStateKeys.map((stateKey) => [stateKey, join(ownerRoot, stateKey)])),
+            deviceDefinitions: Object.fromEntries(backendStateKeys.map((stateKey) => [stateKey, join(ownerRoot, stateKey, "devices.json")])),
+            appiumMetadata: "stored on owner device records as appium; broker-owned Appium servers are host processes with owner-scoped metadata",
+            recordings: {
+                android: join(ownerRoot, "android", "<device-id>", "recordings"),
+                ios: join(ownerRoot, "ios", "<device-id>", "recordings"),
+                windows: join(ownerRoot, "windows", "<device-id>", "recordings"),
+                macos: join(ownerRoot, "macos", "<device-id>", "recordings"),
+                metadata: "stored on owner device records as recording",
+            },
+            helpers: {
+                windows: join(ownerRoot, "windows", "<device-id>", "tools"),
+                macos: join(ownerRoot, "macos", "<device-id>", "tools"),
+            },
+            images: {
+                androidAvd: "host Android SDK AVD storage; CCC stores owner-prefixed avdName metadata",
+                iosSimulator: "host CoreSimulator storage; CCC stores owner-prefixed simulator metadata",
+                macosVm: "provider-owned VM instances named from ccc-<owner-id>-<device-id>; metadata is stored under the macos owner root",
+                windowsSandbox: "ephemeral Windows Sandbox instances with owner-scoped .wsb/helper/scratch metadata",
+            },
+            snapshots: {
+                macosVm: "Tart snapshots are owner-scoped provider clones recorded on the macos device definition",
+            },
+        },
+        brokerScoped: {
+            brokerRoot: join(root, "broker"),
+            authRoot: join(root, "broker", "auth"),
+            locksRoot: join(root, "broker", "locks"),
+            logsRoot: brokerLogsRoot(),
+            serviceRoot: join(root, "broker", "service"),
+            runtimeFile: brokerRuntimeFile(),
+        },
+        packagedDependencies: {
+            mcpPackageRoot: PACKAGE_ROOT,
+            nodeModulesRoot: join(PACKAGE_ROOT, "node_modules"),
+            appium: "device-lab-mcp declares appium, appium-uiautomator2-driver, and appium-xcuitest-driver; host-backed automation still records process state in the broker namespace",
+        },
+        hostToolchains: {
+            ownership: "host-owned",
+            discovery: "zero-config PATH/provider discovery; no environment variables are required",
+            preservedByOwnerCleanup: ["Android SDK/AVDs", "Xcode/CoreSimulator", "Windows Sandbox", "tart/vz/utmctl catalogs", "Appium package installations"],
+        },
+        cleanupBoundary: {
+            ownerCleanupMayMutate: [ownerRoot, join(root, "physical-leases", "<backend>", "locks", "<hardware-id>.json")],
+            ownerCleanupPreserves: [
+                join(root, "owners", "<foreign-owner-id>"),
+                join(root, "broker", "auth"),
+                join(root, "broker", "service"),
+                join(root, "broker", "logs"),
+                "host toolchains and shared/base VM images",
+            ],
+            staleMetadataPolicy: "owner cleanup clears stale owner appium/recording metadata and retries provider stops without deleting shared toolchain caches or foreign owner state",
+        },
+    };
 }
 
 function readBrokerRuntime() {
@@ -859,6 +925,7 @@ export async function brokerStatus(options = {}) {
             logsRoot: join(root, "broker", "logs"),
             runtimeFile: brokerRuntimeFile(),
         },
+        persistence: brokerPersistence(owner),
         implemented: [
             "owner-scoped direct provider adapters",
             "owner-scoped state layout",

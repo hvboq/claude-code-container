@@ -31,6 +31,66 @@ describe("device-lab MCP", () => {
         await cleanupDeviceLabMcpTestContext(context);
     }, TIMEOUT);
 
+    it("reports persistent device-lab storage boundaries without starting the broker", { timeout: TIMEOUT }, async () => {
+        const status = await client.callTool({ name: "device_broker_status", arguments: {} });
+        expect(status.isError).not.toBe(true);
+        const payload = JSON.parse(((status.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
+            available: boolean;
+            state: { ownerRoot: string; logsRoot: string; runtimeFile: string };
+            persistence: {
+                durableAcrossContainerRecreation: boolean;
+                environmentVariablesRequired: boolean;
+                ownerScoped: {
+                    ownerRoot: string;
+                    deviceDefinitions: Record<string, string>;
+                    recordings: Record<string, string>;
+                    images: Record<string, string>;
+                    snapshots: Record<string, string>;
+                };
+                brokerScoped: { logsRoot: string; runtimeFile: string };
+                packagedDependencies: { mcpPackageRoot: string; nodeModulesRoot: string; appium: string };
+                hostToolchains: { ownership: string; discovery: string; preservedByOwnerCleanup: string[] };
+                cleanupBoundary: { ownerCleanupMayMutate: string[]; ownerCleanupPreserves: string[]; staleMetadataPolicy: string };
+            };
+        };
+
+        expect(payload.available).toBe(false);
+        expect(payload.persistence).toEqual(expect.objectContaining({
+            durableAcrossContainerRecreation: true,
+            environmentVariablesRequired: false,
+        }));
+        expect(payload.persistence.ownerScoped.ownerRoot).toBe(payload.state.ownerRoot);
+        expect(payload.persistence.ownerScoped.deviceDefinitions).toEqual(expect.objectContaining({
+            android: expect.stringContaining("/android/devices.json"),
+            "android-device": expect.stringContaining("/android-device/devices.json"),
+            ios: expect.stringContaining("/ios/devices.json"),
+            "ios-device": expect.stringContaining("/ios-device/devices.json"),
+            windows: expect.stringContaining("/windows/devices.json"),
+            macos: expect.stringContaining("/macos/devices.json"),
+        }));
+        expect(payload.persistence.ownerScoped.recordings).toEqual(expect.objectContaining({
+            android: expect.stringContaining("/android/<device-id>/recordings"),
+            windows: expect.stringContaining("/windows/<device-id>/recordings"),
+            macos: expect.stringContaining("/macos/<device-id>/recordings"),
+        }));
+        expect(payload.persistence.ownerScoped.images.macosVm).toContain("provider-owned VM instances");
+        expect(payload.persistence.ownerScoped.snapshots.macosVm).toContain("provider clones");
+        expect(payload.persistence.brokerScoped.logsRoot).toBe(payload.state.logsRoot);
+        expect(payload.persistence.brokerScoped.runtimeFile).toBe(payload.state.runtimeFile);
+        expect(payload.persistence.packagedDependencies.appium).toContain("appium-uiautomator2-driver");
+        expect(payload.persistence.hostToolchains).toEqual(expect.objectContaining({
+            ownership: "host-owned",
+            discovery: expect.stringContaining("no environment variables"),
+            preservedByOwnerCleanup: expect.arrayContaining(["Android SDK/AVDs", "Xcode/CoreSimulator", "Windows Sandbox"]),
+        }));
+        expect(payload.persistence.cleanupBoundary.ownerCleanupMayMutate).toEqual(expect.arrayContaining([payload.state.ownerRoot]));
+        expect(payload.persistence.cleanupBoundary.ownerCleanupPreserves).toEqual(expect.arrayContaining([
+            expect.stringContaining("/owners/<foreign-owner-id>"),
+            "host toolchains and shared/base VM images",
+        ]));
+        expect(payload.persistence.cleanupBoundary.staleMetadataPolicy).toContain("without deleting shared toolchain caches");
+    });
+
     it("autolaunches, reuses, routes RPC/lease/command, and shuts down an MCP-owned broker", { timeout: TIMEOUT }, async () => {
         const port = await freePort();
         const logPath = join(homeDir, "fake-ccc-broker.log");

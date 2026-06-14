@@ -221,6 +221,30 @@ Direct-provider mobile paths still start Appium from the in-container MCP
 process as a compatibility bridge for fake-provider tests and explicitly
 reachable transports.
 
+Toolchain and persistence status:
+
+- `device_broker_status`, broker `/status`, and `broker.status` now report a
+  `persistence` manifest. It identifies the host `~/.ccc/devices` root,
+  owner-scoped backend `devices.json` files, recording/helper artifact
+  directories, broker auth/runtime/log/service roots, and the cleanup boundary
+  between owner-owned state and shared host toolchains.
+- Host-managed state is intentionally under the host user's home, not only in a
+  disposable CCC container filesystem. Recreating a CCC container preserves
+  owner device definitions, broker auth, Appium process/session metadata,
+  recording metadata, Windows/macOS helper workspace metadata, physical leases,
+  and broker runtime logs until owner cleanup or explicit admin commands mutate
+  them.
+- Appium, Android SDK/AVD storage, Xcode/CoreSimulator, Windows Sandbox, and
+  macOS VM provider installations/catalogs remain host-owned toolchains. CCC
+  discovers them through zero-configuration PATH/provider discovery and reports
+  missing prerequisites instead of deleting, recreating, or hiding them during
+  owner cleanup.
+- Owner cleanup may mutate only the current owner namespace plus that owner's
+  physical lease files. It clears stale owner Appium/recording metadata and
+  retries provider stop commands, but preserves foreign owner namespaces,
+  broker auth/service/log roots, shared/base VM images, and host toolchain
+  caches. Tests pin these persistence boundaries.
+
 ## Per-container isolation
 
 CCC should derive a stable `ownerId` from the same identity used for container

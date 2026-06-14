@@ -64,6 +64,49 @@ describe("device-lab host broker daemon", () => {
             command: expect.arrayContaining(["devices", "broker", "serve"]),
             serviceName: expect.any(String),
         }));
+        expect(status.persistence).toEqual(expect.objectContaining({
+            durableAcrossContainerRecreation: true,
+            environmentVariablesRequired: false,
+            root: expect.stringContaining(".ccc/devices"),
+            ownerScoped: expect.objectContaining({
+                ownerRoot: expect.stringContaining(status.ownerId),
+                deviceDefinitions: expect.objectContaining({
+                    android: expect.stringContaining(`/owners/${status.ownerId}/android/devices.json`),
+                    "ios-device": expect.stringContaining(`/owners/${status.ownerId}/ios-device/devices.json`),
+                    macos: expect.stringContaining(`/owners/${status.ownerId}/macos/devices.json`),
+                }),
+                appiumMetadata: expect.stringContaining("owner device records"),
+                recordings: expect.objectContaining({
+                    android: expect.stringContaining(`/owners/${status.ownerId}/android/<device-id>/recordings`),
+                    windows: expect.stringContaining(`/owners/${status.ownerId}/windows/<device-id>/recordings`),
+                }),
+                images: expect.objectContaining({
+                    macosVm: expect.stringContaining("provider-owned VM instances"),
+                }),
+                snapshots: expect.objectContaining({
+                    macosVm: expect.stringContaining("provider clones"),
+                }),
+            }),
+            brokerScoped: expect.objectContaining({
+                logsRoot: expect.stringContaining(".ccc/devices/broker/logs"),
+                runtimeFile: expect.stringContaining(".ccc/devices/broker/runtime.json"),
+            }),
+            hostToolchains: expect.objectContaining({
+                ownership: "host-owned",
+                appium: expect.stringContaining("PATH/providerPaths"),
+                androidSdk: expect.stringContaining("not deleted by owner cleanup"),
+                xcode: expect.stringContaining("not deleted by owner cleanup"),
+            }),
+            cleanupBoundary: expect.objectContaining({
+                ownerCleanupMayMutate: expect.arrayContaining([expect.stringContaining(`/owners/${status.ownerId}`)]),
+                ownerCleanupPreserves: expect.arrayContaining([
+                    expect.stringContaining("/owners/<foreign-owner-id>"),
+                    expect.stringContaining(".ccc/devices/broker/auth"),
+                    "host SDKs, Appium packages, Xcode, Windows Sandbox, and VM provider installations",
+                ]),
+                staleMetadataPolicy: expect.stringContaining("without deleting shared toolchain caches"),
+            }),
+        }));
         expect(status.deferred).not.toContain("full-provider-routing-parity");
         expect(status.deferred).not.toContain("strong-authentication-token-handshake");
         expect(status.deferred).not.toContain("permanent-service-manager-supervision");

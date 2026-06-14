@@ -944,6 +944,14 @@ describe("device-lab host broker Appium session authority", () => {
         const foreignLease = join(leaseDir, `${encodeURIComponent("USB999")}.json`);
         writeFileSync(ownerLease, JSON.stringify({ backend: "android-device", hardwareId: "USB123", ownerId: ownerA, deviceId: "phone-owned" }));
         writeFileSync(foreignLease, JSON.stringify({ backend: "android-device", hardwareId: "USB999", ownerId: ownerB, deviceId: "foreign-phone" }));
+        const sharedToolchainDir = join(homedir(), ".ccc/devices/broker/toolchains/appium");
+        const sharedImageDir = join(homedir(), ".ccc/devices/shared/images/macos");
+        mkdirSync(sharedToolchainDir, { recursive: true });
+        mkdirSync(sharedImageDir, { recursive: true });
+        const sharedToolchainFile = join(sharedToolchainDir, "package.json");
+        const sharedImageFile = join(sharedImageDir, "base-image.marker");
+        writeFileSync(sharedToolchainFile, JSON.stringify({ name: "appium-cache", version: "test" }));
+        writeFileSync(sharedImageFile, "base image marker");
 
         try {
             const cleanup = await fetch(endpointA, {
@@ -992,6 +1000,10 @@ describe("device-lab host broker Appium session authority", () => {
             }));
             expect(existsSync(ownerLease)).toBe(false);
             expect(existsSync(foreignLease)).toBe(true);
+            expect(existsSync(sharedToolchainFile)).toBe(true);
+            expect(readFileSync(sharedToolchainFile, "utf8")).toContain("appium-cache");
+            expect(existsSync(sharedImageFile)).toBe(true);
+            expect(readFileSync(sharedImageFile, "utf8")).toBe("base image marker");
             const foreign = JSON.parse(readFileSync(join(foreignRoot, "devices.json"), "utf8")) as { devices: Array<Record<string, unknown>> };
             expect(foreign.devices.find((device) => device.id === "foreign-pixel")).toEqual(expect.objectContaining({
                 status: "running",

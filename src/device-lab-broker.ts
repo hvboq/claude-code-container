@@ -169,6 +169,77 @@ function brokerRoot(): string {
     return join(homedir(), ".ccc/devices");
 }
 
+function deviceBrokerPersistence(ownerId: string) {
+    const root = brokerRoot();
+    const ownerRoot = join(root, "owners", ownerId);
+    const backendRoots = Object.fromEntries(DEVICE_BROKER_BACKEND_STATE_KEYS.map((stateKey) => [stateKey, join(ownerRoot, stateKey)]));
+    return {
+        root,
+        durableAcrossContainerRecreation: true,
+        environmentVariablesRequired: false,
+        ownerScoped: {
+            ownerRoot,
+            backendRoots,
+            deviceDefinitions: Object.fromEntries(DEVICE_BROKER_BACKEND_STATE_KEYS.map((stateKey) => [stateKey, join(ownerRoot, stateKey, "devices.json")])),
+            appiumMetadata: "stored on owner device records as appium; host-broker-owned server processes include processOwner=host-broker and startedBy=broker.appium.start",
+            recordings: {
+                android: join(ownerRoot, "android", "<device-id>", "recordings"),
+                ios: join(ownerRoot, "ios", "<device-id>", "recordings"),
+                windows: join(ownerRoot, "windows", "<device-id>", "recordings"),
+                macos: join(ownerRoot, "macos", "<device-id>", "recordings"),
+                metadata: "stored on owner device records as recording",
+            },
+            helpers: {
+                windows: join(ownerRoot, "windows", "<device-id>", "tools"),
+                macos: join(ownerRoot, "macos", "<device-id>", "tools"),
+            },
+            images: {
+                androidAvd: "host Android SDK AVD storage; CCC stores only owner-prefixed avdName metadata in owner devices",
+                iosSimulator: "host CoreSimulator storage; CCC stores only owner-prefixed simulatorName/UDID metadata in owner devices",
+                macosVm: "provider-owned VM instances named from ccc-<owner-id>-<device-id>; metadata is stored under the macos owner root",
+                windowsSandbox: "ephemeral Windows Sandbox instances; CCC stores owner-scoped .wsb/helper/scratch metadata under the windows owner root",
+            },
+            snapshots: {
+                macosVm: "Tart snapshots are represented by owner-scoped provider clones recorded on the macos device definition",
+            },
+        },
+        brokerScoped: {
+            brokerRoot: join(root, "broker"),
+            authRoot: join(root, "broker", "auth"),
+            locksRoot: join(root, "broker", "locks"),
+            logsRoot: join(root, "broker", "logs"),
+            serviceRoot: join(root, "broker", "service"),
+            runtimeFile: join(root, "broker", "runtime.json"),
+        },
+        hostToolchains: {
+            ownership: "host-owned",
+            discovery: "PATH plus explicit providerPaths supplied by CCC tests or host integrations",
+            appium: "host Appium executable is discovered through PATH/providerPaths; broker stores only owner-scoped process/session metadata",
+            androidSdk: "host Android SDK/emulator/adb/avdmanager state is not deleted by owner cleanup",
+            xcode: "host Xcode/xcrun/simctl/xctrace/devicectl state is not deleted by owner cleanup",
+            windowsSandbox: "host Windows Sandbox feature and wsb command are not deleted by owner cleanup",
+            macosVmProviders: "host tart/vz/utmctl installations and provider image catalogs are not deleted by owner cleanup",
+        },
+        cleanupBoundary: {
+            ownerCleanupMayMutate: [ownerRoot, join(root, "physical-leases", "<backend>", "locks", "<hardware-id>.json")],
+            ownerCleanupPreserves: [
+                join(root, "owners", "<foreign-owner-id>"),
+                join(root, "broker", "auth"),
+                join(root, "broker", "service"),
+                join(root, "broker", "logs"),
+                "host SDKs, Appium packages, Xcode, Windows Sandbox, and VM provider installations",
+                "shared/base VM images and host provider catalogs",
+            ],
+            staleMetadataPolicy: "owner cleanup clears stale owner appium/recording metadata and retries provider stops without deleting shared toolchain caches or foreign owner state",
+        },
+        diagnostics: [
+            "If a CCC container is recreated, broker state remains under the host user home at ~/.ccc/devices.",
+            "If host toolchains are missing after recreation, status/smoke commands report missing prerequisites instead of silently recreating devices.",
+            "Owner cleanup is scoped to the current owner namespace and physical leases for that owner.",
+        ],
+    };
+}
+
 function deviceBrokerOwnerId(cwd: string): string {
     return createHash("sha256").update(`${hostname()}:${cwd || "/project"}`).digest("hex").slice(0, 16);
 }
@@ -253,6 +324,7 @@ export function deviceBrokerStatus(options: DeviceBrokerOptions = {}) {
             locksRoot: join(root, "broker", "locks"),
             logsRoot: join(root, "broker", "logs"),
         },
+        persistence: deviceBrokerPersistence(ownerId),
         serviceManager: {
             supported: service.supported,
             platform: service.platform,
