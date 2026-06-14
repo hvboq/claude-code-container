@@ -324,11 +324,18 @@ Broker contract status:
   device id; `implicitBroker: false` skips this automatic route. Explicit
   broker routing with `broker: true`, `viaBroker: true`, or `autolaunch: true`
   remains supported.
+- `device_inventory` and `device_record_video_status` can also use a reachable
+  owner broker for read-only owner-state routing. Explicit `broker: true`,
+  `viaBroker: true`, or `autolaunch: true` routes these tools through
+  `broker.device.tool.invoke`; implicit routing is enabled for backend-specific
+  inventory calls and device-id recording status checks when a broker is already
+  reachable. These routes never start devices and fall back to direct providers
+  when no broker is reachable.
 - Environment variables are not required for broker discovery, RPC, physical
   lease/lifecycle command operations, or broker-routed Appium mobile actions.
-  Implicit default broker routing for non-lifecycle direct-provider tools,
-  Apple device pairing/trust bootstrap through the broker, and permanent host
-  service manager integration remain deferred.
+  Mutating non-lifecycle direct-provider broker routes, Apple device
+  pairing/trust bootstrap through the broker, and permanent host service
+  manager integration remain deferred.
 
 Host broker daemon skeleton status:
 
@@ -341,18 +348,19 @@ Host broker daemon skeleton status:
   host-side HTTP server. The server currently exposes `GET /health`,
   `GET /status`, and owner-scoped `POST /v1/owners/<owner-id>/rpc` for
   broker status/inventory/echo, owner runtime cleanup, physical lease
-  claim/list/release, and lifecycle command plan/invoke methods. It returns
-  JSON errors for
+  claim/list/release, lifecycle command plan/invoke methods, and read-only
+  `broker.device.tool.invoke` routes for `device_inventory` and
+  `device_record_video_status`. It returns JSON errors for
   unsupported methods/routes and rejects missing owner tokens, owner mismatches,
   invalid JSON, oversized requests, invalid lease or command params,
   cross-owner lease operations, unknown methods, missing provider metadata, and
   failed provider commands.
 - MCP can now explicitly autolaunch and shut down this broker for broker tools
-  plus mobile Appium tools, and lifecycle tools can automatically use an
-  already reachable owner broker. The current in-container MCP remains in
-  direct-provider mode for non-lifecycle backend tools until broader implicit
-  broker routing and permanent host service-manager integration are
-  implemented.
+  plus mobile Appium tools; lifecycle tools and read-only owner-state
+  inventory/recording status tools can automatically use an already reachable
+  owner broker. The current in-container MCP remains in direct-provider mode
+  for mutating non-lifecycle backend tools until broader broker routing and
+  permanent host service-manager integration are implemented.
 
 ## MCP tools
 
@@ -454,6 +462,10 @@ Required common tools:
       guaranteed to exist.
     - macOS VM uses the configured SSH bridge to start `screencapture` video
       capture, stop it, and download the owner-scoped artifact.
+    - `device_record_video_status` is read-only and can route through a
+      reachable owner broker to inspect owner recording metadata without
+      starting devices; start/stop recording remains a mutating direct-provider
+      path.
 
 17. `device_upload` / `device_download`
     - Transfers files through owner-scoped scratch paths.

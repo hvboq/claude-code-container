@@ -53,8 +53,9 @@ describe("device-lab host broker daemon", () => {
                 "http-appium-webdriver-session-api",
                 "bounded-appium-webdriver-request-proxy",
                 "high-level-mobile-broker-routing-compatible",
+                "http-readonly-device-tool-routing",
             ]),
-            deferred: expect.arrayContaining(["implicit-default-broker-routing-for-all-direct-tools"]),
+            deferred: expect.arrayContaining(["mutating-non-lifecycle-device-tool-routing"]),
         }));
         expect(status.deferred).not.toContain("full-provider-routing-parity");
         expect(status.deferred).not.toContain("strong-authentication-token-handshake");
@@ -109,7 +110,8 @@ describe("device-lab host broker daemon", () => {
             expect(statusPayload.ok).toBe(true);
             expect(statusPayload.broker.ownerId).toMatch(/^[a-f0-9]{16}$/);
             expect(statusPayload.broker.implemented).toContain("http-appium-webdriver-session-api");
-            expect(statusPayload.broker.deferred).toContain("implicit-default-broker-routing-for-all-direct-tools");
+            expect(statusPayload.broker.implemented).toContain("http-readonly-device-tool-routing");
+            expect(statusPayload.broker.deferred).toContain("mutating-non-lifecycle-device-tool-routing");
             expect(statusPayload.broker.deferred).not.toContain("full-provider-routing-parity");
 
             const post = await fetch(`${baseUrl}/status`, { method: "POST" });
@@ -164,7 +166,8 @@ describe("device-lab host broker daemon", () => {
             expect(statusBody.result.state.ownerRoot).toContain(ownerId);
             expect(statusBody.result.implemented).toContain("http-owner-rpc");
             expect(statusBody.result.implemented).toContain("bounded-appium-webdriver-request-proxy");
-            expect(statusBody.result.deferred).toContain("implicit-default-broker-routing-for-all-direct-tools");
+            expect(statusBody.result.implemented).toContain("http-readonly-device-tool-routing");
+            expect(statusBody.result.deferred).toContain("mutating-non-lifecycle-device-tool-routing");
             expect(statusBody.result.deferred).not.toContain("full-provider-routing-parity");
         } finally {
             await close(server);

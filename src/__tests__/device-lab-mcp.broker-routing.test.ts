@@ -742,6 +742,115 @@ describe("device-lab MCP broker routing", () => {
         }
     });
 
+    it("routes read-only device inventory and recording status through a reachable broker", { timeout: TIMEOUT }, async () => {
+        const server = createDeviceBrokerServer({
+            cwd: repoRoot,
+            host: "127.0.0.1",
+            port: 0,
+            startedAt: "2026-01-01T00:00:00.000Z",
+        });
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        const address = server.address() as AddressInfo;
+        const status = await client.callTool({ name: "device_broker_status", arguments: {} });
+        const owner = JSON.parse(((status.content as Array<{ text?: string }>)[0].text ?? "{}")) as { ownerId: string };
+        const ownerRoot = join(homedir(), ".ccc/devices/owners", owner.ownerId);
+        mkdirSync(join(ownerRoot, "windows"), { recursive: true });
+        writeFileSync(join(ownerRoot, "windows", "devices.json"), JSON.stringify({
+            devices: [{
+                id: "win-readonly-broker",
+                backend: "windows-sandbox",
+                status: "running",
+                configPath: "C:/ccc/readonly.wsb",
+                recording: { active: true, sessionId: "rec-broker", localPath: "C:/ccc/recording.zip" },
+            }],
+        }));
+        try {
+            const inventory = await client.callTool({
+                name: "device_inventory",
+                arguments: {
+                    backend: "windows-sandbox",
+                    broker: true,
+                    hostCandidates: ["127.0.0.1"],
+                    port: address.port,
+                    timeoutMs: 500,
+                },
+            });
+            expect(inventory.isError).not.toBe(true);
+            expect(JSON.parse(((inventory.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
+                ok: true,
+                routedBy: "device-readonly-broker",
+                result: expect.objectContaining({
+                    tool: "device_inventory",
+                    backend: "windows-sandbox",
+                    devices: [expect.objectContaining({ id: "win-readonly-broker" })],
+                    source: "host-broker-owner-state",
+                    startsDevices: false,
+                }),
+            }));
+
+            const recording = await client.callTool({
+                name: "device_record_video_status",
+                arguments: {
+                    deviceId: "win-readonly-broker",
+                    hostCandidates: ["127.0.0.1"],
+                    port: address.port,
+                    timeoutMs: 500,
+                },
+            });
+            expect(recording.isError).not.toBe(true);
+            expect(JSON.parse(((recording.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
+                ok: true,
+                routedBy: "device-readonly-broker-implicit",
+                result: expect.objectContaining({
+                    tool: "device_record_video_status",
+                    backend: "windows-sandbox",
+                    deviceId: "win-readonly-broker",
+                    recording: expect.objectContaining({ active: true, sessionId: "rec-broker" }),
+                    provider: "windows-helper-frame-archive",
+                    startsDevices: false,
+                }),
+            }));
+        } finally {
+            await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+            rmSync(join(ownerRoot, "windows"), { recursive: true, force: true });
+        }
+    });
+
+    it("falls back to direct read-only device tools when broker routing is unavailable", { timeout: TIMEOUT }, async () => {
+        const status = await client.callTool({ name: "device_broker_status", arguments: {} });
+        const owner = JSON.parse(((status.content as Array<{ text?: string }>)[0].text ?? "{}")) as { ownerId: string };
+        const ownerRoot = join(homedir(), ".ccc/devices/owners", owner.ownerId);
+        mkdirSync(join(ownerRoot, "android"), { recursive: true });
+        writeFileSync(join(ownerRoot, "android", "devices.json"), JSON.stringify({
+            devices: [{
+                id: "android-readonly-direct",
+                backend: "android-emulator",
+                status: "running",
+                avdName: "Pixel_Readonly",
+                recording: { active: true, pid: 99999999, localPath: "/tmp/readonly.mp4" },
+            }],
+        }));
+        try {
+            const result = await client.callTool({
+                name: "device_record_video_status",
+                arguments: {
+                    deviceId: "android-readonly-direct",
+                    backend: "android-emulator",
+                    hostCandidates: ["127.0.0.1"],
+                    port: 9,
+                    timeoutMs: 50,
+                },
+            });
+            expect(result.isError).not.toBe(true);
+            expect(JSON.parse(((result.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
+                deviceId: "android-readonly-direct",
+                provider: "adb-screenrecord",
+            }));
+        } finally {
+            rmSync(join(ownerRoot, "android"), { recursive: true, force: true });
+        }
+    });
+
     it("reports broker command validation and unavailable broker failures without autolaunch", { timeout: TIMEOUT }, async () => {
         const invalidAction = await client.callTool({
             name: "device_broker_command",

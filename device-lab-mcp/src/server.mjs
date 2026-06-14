@@ -7,7 +7,7 @@ import { handleIosTool, iosBackend, listIosDevices } from "./backends/ios-simula
 import { handleIosRealTool, iosRealBackend, listIosRealDevices } from "./backends/ios-device.mjs";
 import { handleMacosTool, listMacosDevices, macosBackend } from "./backends/macos-vm.mjs";
 import { handleWindowsTool, listWindowsDevices, windowsBackend } from "./backends/windows-sandbox.mjs";
-import { brokerAppium, brokerCommand, brokerLease, brokerPhysical, brokerRpc, brokerShutdown, brokerStatus, implicitBrokerProbeOptions } from "./broker.mjs";
+import { brokerAppium, brokerCommand, brokerDeviceTool, brokerLease, brokerPhysical, brokerRpc, brokerShutdown, brokerStatus, implicitBrokerProbeOptions } from "./broker.mjs";
 import { ownerId } from "./context.mjs";
 import { currentDisplayTarget, handleDisplayTool, x11Available } from "./display/x11.mjs";
 import { jsonResult, textResult } from "./responses.mjs";
@@ -16,6 +16,7 @@ import { TOOLS } from "./tools.mjs";
 const FLOW_MAX_STEPS = 50;
 const FLOW_ALLOWED_DEVICE_TOOLS = new Set(["device_status", "device_screenshot"]);
 const BROKER_LIFECYCLE_COMMANDS = new Set(["device_status", "device_start", "device_stop", "device_delete"]);
+const BROKER_READONLY_DEVICE_TOOLS = new Set(["device_inventory", "device_record_video_status"]);
 const LIFECYCLE_STATE_BACKENDS = new Map([
     ["android", "android-emulator"],
     ["android-device", "android-device"],
@@ -96,6 +97,10 @@ function summarizeToolResult(result) {
 
 function wantsBrokerLifecycle(name, args) {
     return BROKER_LIFECYCLE_COMMANDS.has(name) && (args?.broker === true || args?.viaBroker === true || args?.autolaunch === true);
+}
+
+function wantsBrokerDeviceTool(name, args) {
+    return BROKER_READONLY_DEVICE_TOOLS.has(name) && (args?.broker === true || args?.viaBroker === true || args?.autolaunch === true);
 }
 
 function optsOutOfImplicitBroker(args) {
@@ -459,6 +464,31 @@ async function maybeHandleImplicitBrokerLifecycleTool(name, args) {
     return jsonResult({ ...result, routedBy: "device-lifecycle-broker-implicit" });
 }
 
+async function handleBrokerDeviceTool(name, args) {
+    const result = await brokerDeviceTool({
+        ...args,
+        tool: name,
+        autolaunch: args?.autolaunch,
+    });
+    return jsonResult({ ...result, routedBy: "device-readonly-broker" });
+}
+
+async function maybeHandleImplicitBrokerDeviceTool(name, args) {
+    if (!BROKER_READONLY_DEVICE_TOOLS.has(name) || optsOutOfImplicitBroker(args)) return null;
+    if (name === "device_inventory" && !(typeof args?.backend === "string" && args.backend)) return null;
+    if (name === "device_record_video_status" && !(typeof args?.deviceId === "string" && args.deviceId)) return null;
+    const probe = implicitBrokerProbeOptions(args || {});
+    if (!probe) return null;
+    const result = await brokerDeviceTool({
+        ...args,
+        ...probe,
+        autolaunch: false,
+        tool: name,
+    });
+    if (!result.ok && (result.error === "broker-rpc-unavailable" || result.error === "owner-device-not-found")) return null;
+    return jsonResult({ ...result, routedBy: "device-readonly-broker-implicit" });
+}
+
 async function handleBrokerMobileTool(name, args) {
     const deviceId = typeof args?.deviceId === "string" ? args.deviceId : "";
     const backend = typeof args?.backend === "string" && args.backend ? args.backend : inferMobileBackend(deviceId);
@@ -569,10 +599,14 @@ async function handleBrokerMobileTool(name, args) {
 
 async function dispatchTool(name, args) {
     if (wantsBrokerLifecycle(name, args)) return handleBrokerLifecycleTool(name, args);
+    if (wantsBrokerDeviceTool(name, args)) return handleBrokerDeviceTool(name, args);
     if (wantsBrokerMobile(name, args)) return handleBrokerMobileTool(name, args);
 
     const implicitBrokerLifecycleResult = await maybeHandleImplicitBrokerLifecycleTool(name, args);
     if (implicitBrokerLifecycleResult) return implicitBrokerLifecycleResult;
+
+    const implicitBrokerDeviceResult = await maybeHandleImplicitBrokerDeviceTool(name, args);
+    if (implicitBrokerDeviceResult) return implicitBrokerDeviceResult;
 
     const androidResult = await handleAndroidTool(name, args);
     if (androidResult) return androidResult;

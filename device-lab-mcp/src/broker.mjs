@@ -717,6 +717,27 @@ export async function brokerCommand(options = {}) {
     });
 }
 
+export async function brokerDeviceTool(options = {}) {
+    const tool = typeof options.tool === "string" ? options.tool : "";
+    if (!tool) {
+        return {
+            ok: false,
+            ownerId: ownerId(),
+            error: "missing-device-tool",
+            attempts: [],
+        };
+    }
+    return brokerRpcRequest({
+        ...options,
+        method: "broker.device.tool.invoke",
+        params: {
+            tool,
+            backend: options.backend,
+            deviceId: options.deviceId,
+        },
+    });
+}
+
 export async function brokerAppium(options = {}) {
     const action = typeof options.action === "string" ? options.action : "";
     const methodByAction = {
@@ -822,6 +843,7 @@ export async function brokerStatus(options = {}) {
             "explicit broker physical lease diagnostics",
             "explicit broker lifecycle command dry-run diagnostics",
             "implicit broker lifecycle routing for reachable broker devices",
+            "broker read-only device inventory and recording status routing",
             "explicit broker Appium process/session/request routing",
             "opt-in high-level mobile broker Appium routing",
             "lazy host broker autolaunch",
@@ -831,7 +853,7 @@ export async function brokerStatus(options = {}) {
         ],
         deferred: [
             "permanent host service manager integration",
-            "implicit default broker routing for non-lifecycle direct-provider tools",
+            "mutating non-lifecycle direct-provider broker routes",
         ],
         note: "Device backends remain lazy. Broker autolaunch starts only the broker process and does not start emulators, simulators, sandboxes, VMs, Appium, or provider tools.",
     };

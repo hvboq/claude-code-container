@@ -20,6 +20,113 @@ describe("device-lab host broker lifecycle commands", () => {
         else process.env.HOME = originalHome;
     });
 
+    it("routes read-only device inventory and recording status without provider execution", async () => {
+        const ownerId = "5152535455565758";
+        const commandRunner = vi.fn();
+        const server = createDeviceBrokerServer({
+            cwd: "/project/broker-readonly-device-test",
+            host: "127.0.0.1",
+            port: 0,
+            commandRunner,
+        });
+        const baseUrl = await listen(server);
+        const endpoint = ownerRpcEndpoint(baseUrl, ownerId);
+        const headers = ownerRpcHeaders(ownerId);
+        try {
+            writeBrokerDevices("6162636465666768", "windows", [{
+                id: "win-other-owner",
+                status: "running",
+                backend: "windows-sandbox",
+                recording: { active: true, sessionId: "other-rec" },
+            }]);
+            writeBrokerDevices(ownerId, "windows", [{
+                id: "win-readonly",
+                status: "running",
+                backend: "windows-sandbox",
+                recording: { active: true, sessionId: "rec-1", localPath: "C:/recording.zip" },
+            }]);
+
+            const inventory = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.device.tool.invoke",
+                    params: { tool: "device_inventory", backend: "windows-sandbox" },
+                }),
+            });
+            expect(inventory.status).toBe(200);
+            expect(await inventory.json()).toEqual(expect.objectContaining({
+                ok: true,
+                result: expect.objectContaining({
+                    ownerId,
+                    tool: "device_inventory",
+                    backend: "windows-sandbox",
+                    devices: [expect.objectContaining({ id: "win-readonly" })],
+                    source: "host-broker-owner-state",
+                    startsDevices: false,
+                }),
+            }));
+
+            const ownerMiss = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.device.tool.invoke",
+                    params: { tool: "device_record_video_status", deviceId: "win-other-owner" },
+                }),
+            });
+            expect(ownerMiss.status).toBe(404);
+            expect(await ownerMiss.json()).toEqual(expect.objectContaining({
+                ok: false,
+                error: "owner-device-not-found",
+                deviceId: "win-other-owner",
+            }));
+
+            const status = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.device.tool.invoke",
+                    params: { tool: "device_record_video_status", deviceId: "win-readonly" },
+                }),
+            });
+            expect(status.status).toBe(200);
+            expect(await status.json()).toEqual(expect.objectContaining({
+                ok: true,
+                result: expect.objectContaining({
+                    ownerId,
+                    tool: "device_record_video_status",
+                    backend: "windows-sandbox",
+                    stateKey: "windows",
+                    deviceId: "win-readonly",
+                    recording: expect.objectContaining({ active: true, sessionId: "rec-1" }),
+                    provider: "windows-helper-frame-archive",
+                    startsDevices: false,
+                }),
+            }));
+
+            const unsupported = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.device.tool.invoke",
+                    params: { tool: "device_screenshot", deviceId: "win-readonly" },
+                }),
+            });
+            expect(unsupported.status).toBe(501);
+            expect(await unsupported.json()).toEqual(expect.objectContaining({
+                ok: false,
+                error: "broker-device-tool-not-supported",
+                supported: ["device_inventory", "device_record_video_status"],
+            }));
+            expect(commandRunner).not.toHaveBeenCalled();
+        } finally {
+            await close(server);
+            cleanupOwner(ownerId);
+            cleanupOwner("6162636465666768");
+        }
+    });
+
     it("plans lifecycle commands and dry-run invokes without provider execution", async () => {
         const ownerId = "5555666677778888";
         const commandRunner = vi.fn((command) => ({

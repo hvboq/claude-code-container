@@ -33,6 +33,13 @@ const DEVICE_BROKER_APPIUM_BACKENDS = new Map([
 const DEVICE_BROKER_STATE_BACKENDS = new Map([...DEVICE_BROKER_COMMAND_BACKENDS].map(([backend, stateKey]) => [stateKey, backend]));
 const DEVICE_BROKER_LIFECYCLE_COMMANDS = new Set(["device_status", "device_start", "device_stop", "device_delete"]);
 const LIFECYCLE_METHOD_RE = /^(device|mobile)\./;
+const DEVICE_BROKER_TOOL_METHODS = new Set(["device_inventory", "device_record_video_status"]);
+const DEVICE_BROKER_RECORDING_PROVIDERS = new Map([
+    ["android", "adb-screenrecord"],
+    ["ios", "simctl-recordVideo"],
+    ["windows", "windows-helper-frame-archive"],
+    ["macos", "ssh-screencapture-video"],
+]);
 
 export interface DeviceBrokerOptions {
     cwd?: string;
@@ -83,6 +90,14 @@ type AppiumRequestParamSuccess = AppiumParamSuccess & {
     method: "GET" | "POST" | "DELETE";
     path: string;
     body: unknown;
+};
+type DeviceToolParamError = { ok: false; status: number; error: string; allowed?: string[]; supported?: string[] };
+type DeviceToolParamSuccess = {
+    ok: true;
+    tool: string;
+    backend: string | null;
+    stateKey: string | null;
+    deviceId: string | null;
 };
 type AttachParamError = { ok: false; status: number; error: string; allowed?: string[] };
 type AttachParamSuccess = {
@@ -212,6 +227,7 @@ export function deviceBrokerStatus(options: DeviceBrokerOptions = {}) {
             "http-physical-lease-api",
             "http-physical-attach-api",
             "http-lifecycle-command-plan",
+            "http-readonly-device-tool-routing",
             "http-appium-process-api",
             "http-appium-webdriver-session-api",
             "bounded-appium-webdriver-request-proxy",
@@ -224,7 +240,7 @@ export function deviceBrokerStatus(options: DeviceBrokerOptions = {}) {
             "secret-backed-owner-token-auth",
         ],
         deferred: [
-            "implicit-default-broker-routing-for-all-direct-tools",
+            "mutating-non-lifecycle-device-tool-routing",
             "permanent-service-manager-supervision",
         ],
     };
@@ -311,6 +327,102 @@ function ownerInventory(ownerId: string) {
         ownerRoot: join(root, "owners", ownerId),
         backends,
     };
+}
+
+function backendForStateKey(stateKey: string): string | null {
+    return typeof DEVICE_BROKER_STATE_BACKENDS.get(stateKey) === "string" ? DEVICE_BROKER_STATE_BACKENDS.get(stateKey) as string : null;
+}
+
+function validateDeviceToolParams(params: unknown): DeviceToolParamError | DeviceToolParamSuccess {
+    if (!params || typeof params !== "object" || Array.isArray(params)) {
+        return { ok: false, status: 400, error: "invalid-device-tool-params", supported: [...DEVICE_BROKER_TOOL_METHODS] };
+    }
+    const record = params as Record<string, unknown>;
+    const tool = typeof record.tool === "string" ? record.tool : "";
+    if (!tool) return { ok: false, status: 400, error: "missing-device-tool", supported: [...DEVICE_BROKER_TOOL_METHODS] };
+    if (!DEVICE_BROKER_TOOL_METHODS.has(tool)) {
+        return { ok: false, status: 501, error: "broker-device-tool-not-supported", supported: [...DEVICE_BROKER_TOOL_METHODS] };
+    }
+    const backend = typeof record.backend === "string" && record.backend ? record.backend : null;
+    const stateKey = backend ? DEVICE_BROKER_COMMAND_BACKENDS.get(backend) : null;
+    if (backend && !stateKey) {
+        return { ok: false, status: 400, error: "invalid-device-tool-backend", allowed: [...DEVICE_BROKER_COMMAND_BACKENDS.keys()] };
+    }
+    const deviceId = typeof record.deviceId === "string" && record.deviceId ? record.deviceId : null;
+    if (tool === "device_record_video_status" && !deviceId) return { ok: false, status: 400, error: "missing-device-id" };
+    return { ok: true, tool, backend, stateKey: stateKey || null, deviceId };
+}
+
+function invokeDeviceInventory(ownerId: string, parsed: DeviceToolParamSuccess) {
+    const inventory = ownerInventory(ownerId);
+    const backends = parsed.stateKey
+        ? inventory.backends.filter((entry) => entry.stateKey === parsed.stateKey)
+        : inventory.backends;
+    return {
+        status: 200,
+        payload: {
+            ok: true,
+            result: {
+                ownerId,
+                tool: parsed.tool,
+                backend: parsed.backend,
+                devices: parsed.stateKey ? (backends[0]?.devices || []) : undefined,
+                backends: backends.map((entry) => ({
+                    ...entry,
+                    backend: backendForStateKey(entry.stateKey),
+                })),
+                source: "host-broker-owner-state",
+                startsDevices: false,
+            },
+        },
+    };
+}
+
+function invokeDeviceRecordingStatus(ownerId: string, parsed: DeviceToolParamSuccess) {
+    const stateKeys = parsed.stateKey ? [parsed.stateKey] : DEVICE_BROKER_BACKEND_STATE_KEYS;
+    const matches: Array<{ stateKey: string; backend: string | null; device: Record<string, unknown> }> = [];
+    for (const stateKey of stateKeys) {
+        const devices = readOwnerDevices(ownerId, stateKey);
+        const found = devices.find((device) => device && typeof device === "object" && (device as Record<string, unknown>).id === parsed.deviceId);
+        if (found && typeof found === "object") matches.push({ stateKey, backend: backendForStateKey(stateKey), device: found as Record<string, unknown> });
+    }
+    if (matches.length === 0) {
+        return { status: 404, payload: { ok: false, error: "owner-device-not-found", deviceId: parsed.deviceId, backend: parsed.backend } };
+    }
+    if (matches.length > 1) {
+        return { status: 409, payload: { ok: false, error: "ambiguous-device-backend", deviceId: parsed.deviceId, matches: matches.map((match) => match.backend) } };
+    }
+    const match = matches[0];
+    const provider = DEVICE_BROKER_RECORDING_PROVIDERS.get(match.stateKey) || null;
+    return {
+        status: 200,
+        payload: {
+            ok: true,
+            result: {
+                ownerId,
+                tool: parsed.tool,
+                deviceId: parsed.deviceId,
+                backend: match.backend,
+                stateKey: match.stateKey,
+                recording: match.device.recording || null,
+                provider,
+                supported: Boolean(provider),
+                source: "host-broker-owner-state",
+                startsDevices: false,
+            },
+        },
+    };
+}
+
+function invokeDeviceTool(ownerId: string, params: unknown): BrokerRpcResult {
+    const parsed = validateDeviceToolParams(params);
+    if (!parsed.ok) {
+        const { status, ...payload } = parsed;
+        return { status, payload };
+    }
+    if (parsed.tool === "device_inventory") return invokeDeviceInventory(ownerId, parsed);
+    if (parsed.tool === "device_record_video_status") return invokeDeviceRecordingStatus(ownerId, parsed);
+    return { status: 501, payload: { ok: false, error: "broker-device-tool-not-supported", supported: [...DEVICE_BROKER_TOOL_METHODS] } };
 }
 
 function ownerDevicesFile(ownerId: string, stateKey: string) {
@@ -2034,6 +2146,7 @@ async function handleBrokerRpc(ownerId: string, body: unknown, normalized: Retur
     if (method === "broker.physical.list") return listAttachedPhysicalDevices(ownerId, rpc.params);
     if (method === "broker.command.plan") return lifecycleCommandPlan(ownerId, rpc.params, normalized);
     if (method === "broker.command.invoke") return lifecycleCommandInvoke(ownerId, rpc.params, normalized);
+    if (method === "broker.device.tool.invoke") return invokeDeviceTool(ownerId, rpc.params);
     if (method === "broker.appium.status") return appiumSessionStatus(ownerId, rpc.params);
     if (method === "broker.appium.list") return appiumSessionList(ownerId, rpc.params);
     if (method === "broker.appium.record") return recordAppiumSession(ownerId, rpc.params);

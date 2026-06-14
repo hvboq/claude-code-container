@@ -241,6 +241,23 @@ describe("device-lab MCP foundation and definitions", () => {
                 dryRun: expect.objectContaining({ type: "boolean" }),
             }),
         }));
+        const inventoryTool = result.tools.find((tool) => tool.name === "device_inventory");
+        expect(inventoryTool?.inputSchema).toEqual(expect.objectContaining({
+            properties: expect.objectContaining({
+                backend: expect.objectContaining({ enum: ["android-emulator", "android-device", "ios-simulator", "ios-device", "windows-sandbox", "macos-vm"] }),
+                broker: expect.objectContaining({ type: "boolean" }),
+                implicitBroker: expect.objectContaining({ type: "boolean" }),
+            }),
+        }));
+        const recordingStatusTool = result.tools.find((tool) => tool.name === "device_record_video_status");
+        expect(recordingStatusTool?.inputSchema).toEqual(expect.objectContaining({
+            required: ["deviceId"],
+            properties: expect.objectContaining({
+                backend: expect.objectContaining({ enum: ["android-emulator", "android-device", "ios-simulator", "ios-device", "windows-sandbox", "macos-vm"] }),
+                broker: expect.objectContaining({ type: "boolean" }),
+                implicitBroker: expect.objectContaining({ type: "boolean" }),
+            }),
+        }));
         const accessibilityTool = result.tools.find((tool) => tool.name === "device_accessibility_snapshot");
         expect(accessibilityTool?.inputSchema).toEqual(expect.objectContaining({
             required: ["deviceId"],
@@ -370,11 +387,12 @@ describe("device-lab MCP foundation and definitions", () => {
         expect(payload.implemented).toContain("lazy host broker autolaunch");
         expect(payload.implemented).toContain("secret-backed broker owner token auth");
         expect(payload.implemented).toContain("implicit broker lifecycle routing for reachable broker devices");
+        expect(payload.implemented).toContain("broker read-only device inventory and recording status routing");
         expect(payload.implemented).toContain("explicit broker Appium process/session/request routing");
         expect(payload.implemented).toContain("opt-in high-level mobile broker Appium routing");
         expect(payload.deferred).not.toContain("host broker daemon launcher");
         expect(payload.deferred).not.toContain("strong broker authentication token handshake");
-        expect(payload.deferred).toContain("implicit default broker routing for non-lifecycle direct-provider tools");
+        expect(payload.deferred).toContain("mutating non-lifecycle direct-provider broker routes");
         expect(payload.deferred).not.toContain("full direct-provider routing parity through broker");
     });
 
