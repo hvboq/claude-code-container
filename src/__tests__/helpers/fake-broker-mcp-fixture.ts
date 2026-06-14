@@ -34,8 +34,9 @@ export async function waitForHealthUnavailable(port: number, timeoutMs = 3000) {
     return false;
 }
 
-export function installFakeCccBroker(pathDir: string, logPath: string) {
+export function installFakeCccBroker(pathDir: string, logPath: string, options: { cleanupOk?: boolean } = {}) {
     const fakeCcc = join(pathDir, "ccc");
+    const cleanupOk = options.cleanupOk !== false;
     writeFileSync(fakeCcc, `#!${process.execPath}
 const http = require("http");
 const fs = require("fs");
@@ -68,6 +69,10 @@ const server = http.createServer((req, res) => {
     const body = raw ? JSON.parse(raw) : {};
     if (body.method === "broker.echo") return send(res, 200, { ok: true, result: { echo: body.params || {}, ownerId: match[1] } });
     if (body.method === "broker.status") return send(res, 200, { ok: true, result: { ownerId: match[1], fake: true } });
+    if (body.method === "broker.cleanup.owner") {
+      fs.appendFileSync(${JSON.stringify(logPath)}, "cleanup-owner " + match[1] + " " + JSON.stringify(body.params || {}) + "\\n");
+      return send(res, 200, { ok: ${JSON.stringify(cleanupOk)}, result: { ownerId: match[1], cleaned: true, fake: true, failed: ${cleanupOk ? 0 : 1} } });
+    }
     if (body.method === "broker.lease.list") return send(res, 200, { ok: true, result: { ownerId: match[1], backend: body.params.backend, leases: [] } });
     if (body.method === "broker.physical.attach") return send(res, 200, { ok: true, result: { ownerId: match[1], device: { id: body.params.deviceId, backend: body.params.backend, serial: body.params.serial || null, udid: body.params.udid || null, connection: body.params.connection || "usb" } } });
     if (body.method === "broker.physical.detach") return send(res, 200, { ok: true, result: { ownerId: match[1], detached: body.params.deviceId, physicalDevicePoweredOff: false } });

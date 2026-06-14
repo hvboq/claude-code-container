@@ -384,22 +384,43 @@ export async function brokerShutdown(options = {}) {
     if (runtime.managedBy !== "device-lab-mcp") {
         return { ok: false, ownerId: owner, error: "runtime-not-managed-by-device-lab-mcp", runtime };
     }
+    const cleanup = await brokerRpcRequest({
+        method: "broker.cleanup.owner",
+        params: {
+            reason: "mcp-broker-shutdown",
+            stopDevices: options.stopDevices !== false,
+            detachPhysical: options.detachPhysical !== false,
+        },
+        hostCandidates: [runtime.host || "127.0.0.1"],
+        port: runtime.port || 17373,
+        timeoutMs: options.cleanupTimeoutMs || options.timeoutMs || 1500,
+    });
     let signaled = false;
     if (pidAlive(runtime.pid)) {
         try {
             process.kill(runtime.pid, options.force === true ? "SIGKILL" : "SIGTERM");
             signaled = true;
         } catch (error) {
-            return { ok: false, ownerId: owner, error: "broker-shutdown-failed", detail: error?.message || String(error), runtime };
+            return { ok: false, ownerId: owner, error: "broker-shutdown-failed", detail: error?.message || String(error), runtime, cleanup };
         }
         const exited = await waitForProcessExit(runtime.pid, options.force === true ? 500 : 1500);
         if (!exited) {
-            return { ok: false, ownerId: owner, error: "broker-shutdown-timeout", stopped: false, runtime };
+            return { ok: false, ownerId: owner, error: "broker-shutdown-timeout", stopped: false, runtime, cleanup };
         }
     }
     ownedBrokerChildren.delete(runtime.pid);
     removeBrokerRuntime();
-    return { ok: true, ownerId: owner, stopped: signaled, runtime };
+    const cleanupOk = cleanup.ok === true && cleanup.result?.failed !== undefined
+        ? cleanup.result.failed === 0
+        : cleanup.ok === true;
+    return {
+        ok: cleanupOk,
+        ownerId: owner,
+        ...(cleanupOk ? {} : { error: "broker-owner-cleanup-failed" }),
+        stopped: signaled,
+        runtime,
+        cleanup,
+    };
 }
 
 function brokerAuthSecretFile(owner) {

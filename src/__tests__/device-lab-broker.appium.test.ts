@@ -1,7 +1,7 @@
-import { mkdtempSync, readFileSync, rmSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { createServer } from "http";
 import { AddressInfo } from "net";
-import { tmpdir } from "os";
+import { homedir, tmpdir } from "os";
 import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeviceBrokerServer } from "../device-lab-broker.js";
@@ -145,7 +145,7 @@ describe("device-lab host broker Appium session authority", () => {
                 result: expect.objectContaining({
                     stopped: true,
                     stalePid: false,
-                    signal: { attempted: true, ok: true },
+                    signal: expect.objectContaining({ attempted: true, ok: true }),
                 }),
             }));
             expect(killSpy).toHaveBeenCalledWith(45678, "SIGTERM");
@@ -304,7 +304,7 @@ describe("device-lab host broker Appium session authority", () => {
                 result: expect.objectContaining({
                     started: true,
                     reused: false,
-                    replaced: { attempted: true, ok: true },
+                    replaced: expect.objectContaining({ attempted: true, ok: true }),
                     appium: expect.objectContaining({ serverPid: 77777, port: 8400 }),
                 }),
             }));
@@ -864,6 +864,205 @@ describe("device-lab host broker Appium session authority", () => {
             await close(server);
             cleanupOwner(ownerA);
             cleanupOwner(ownerB);
+        }
+    });
+
+    it("cleans owner runtime helpers, stops virtual devices, detaches physical devices, and preserves other owners", async () => {
+        const ownerA = "1313131345454545";
+        const ownerB = "4646464678787878";
+        const commands: unknown[] = [];
+        const commandRunner = vi.fn((command) => {
+            commands.push(command);
+            return {
+                mode: command.mode,
+                provider: command.provider,
+                executable: command.executable,
+                args: command.args,
+                status: 0,
+                stdout: "",
+                stderr: "",
+            };
+        });
+        const killSpy = vi.spyOn(process, "kill").mockImplementation(() => true);
+        const server = createDeviceBrokerServer({
+            cwd: "/project/broker-owner-cleanup-test",
+            host: "127.0.0.1",
+            port: 0,
+            providerPaths: { adb: "/fake/adb", xcrun: "/fake/xcrun" },
+            commandRunner,
+        });
+        const baseUrl = await listen(server);
+        const endpointA = ownerRpcEndpoint(baseUrl, ownerA);
+        const headersA = ownerRpcHeaders(ownerA);
+        const androidRoot = writeBrokerDevices(ownerA, "android", [
+            {
+                id: "pixel-owned",
+                status: "running",
+                backend: "android-emulator",
+                port: 5580,
+                appium: { authority: "host-broker", processOwner: "host-broker", startedBy: "broker.appium.start", serverPid: 11111, serverUrl: "http://127.0.0.1:4723" },
+                recording: { active: true, pid: 22222, provider: "adb-screenrecord" },
+            },
+            {
+                id: "pixel-stopped",
+                status: "stopped",
+                backend: "android-emulator",
+                appium: { authority: "host-broker", serverPid: 99999, serverUrl: "http://127.0.0.1:4999" },
+            },
+        ]);
+        const iosRoot = writeBrokerDevices(ownerA, "ios", [
+            {
+                id: "ios-owned",
+                status: "booted",
+                backend: "ios-simulator",
+                udid: "SIM-UDID-1",
+                appium: { authority: "host-broker", processOwner: "host-broker", startedBy: "broker.appium.start", serverPid: 33333, serverUrl: "http://127.0.0.1:8100" },
+            },
+        ]);
+        const phoneRoot = writeBrokerDevices(ownerA, "android-device", [
+            {
+                id: "phone-owned",
+                status: "attached",
+                backend: "android-device",
+                serial: "USB123",
+                appium: { authority: "host-broker", processOwner: "host-broker", startedBy: "broker.appium.start", serverPid: 44444, serverUrl: "http://127.0.0.1:8200" },
+                recording: { active: true, pid: 55555, provider: "adb-screenrecord" },
+            },
+        ]);
+        const foreignRoot = writeBrokerDevices(ownerB, "android", [
+            {
+                id: "foreign-pixel",
+                status: "running",
+                backend: "android-emulator",
+                port: 5590,
+                appium: { authority: "host-broker", processOwner: "host-broker", startedBy: "broker.appium.start", serverPid: 66666, serverUrl: "http://127.0.0.1:8300" },
+            },
+        ]);
+        const leaseDir = join(homedir(), ".ccc/devices/physical-leases/android-device/locks");
+        mkdirSync(leaseDir, { recursive: true });
+        const ownerLease = join(leaseDir, `${encodeURIComponent("USB123")}.json`);
+        const foreignLease = join(leaseDir, `${encodeURIComponent("USB999")}.json`);
+        writeFileSync(ownerLease, JSON.stringify({ backend: "android-device", hardwareId: "USB123", ownerId: ownerA, deviceId: "phone-owned" }));
+        writeFileSync(foreignLease, JSON.stringify({ backend: "android-device", hardwareId: "USB999", ownerId: ownerB, deviceId: "foreign-phone" }));
+
+        try {
+            const cleanup = await fetch(endpointA, {
+                method: "POST",
+                headers: headersA,
+                body: JSON.stringify({ method: "broker.cleanup.owner", params: {} }),
+            });
+            expect(cleanup.status).toBe(200);
+            expect(await cleanup.json()).toEqual(expect.objectContaining({
+                ok: true,
+                result: expect.objectContaining({
+                    ownerId: ownerA,
+                    cleaned: true,
+                    changedDevices: 4,
+                    failed: 0,
+                }),
+            }));
+            expect(killSpy).toHaveBeenCalledWith(11111, "SIGTERM");
+            expect(killSpy).toHaveBeenCalledWith(22222, "SIGINT");
+            expect(killSpy).toHaveBeenCalledWith(33333, "SIGTERM");
+            expect(killSpy).toHaveBeenCalledWith(44444, "SIGTERM");
+            expect(killSpy).toHaveBeenCalledWith(55555, "SIGINT");
+            expect(killSpy).not.toHaveBeenCalledWith(99999, "SIGTERM");
+            expect(killSpy).not.toHaveBeenCalledWith(66666, "SIGTERM");
+            expect(commands).toEqual(expect.arrayContaining([
+                expect.objectContaining({ provider: "adb", args: ["-s", "emulator-5580", "emu", "kill"] }),
+                expect.objectContaining({ provider: "xcrun", args: ["simctl", "shutdown", "SIM-UDID-1"] }),
+            ]));
+            const android = JSON.parse(readFileSync(join(androidRoot, "devices.json"), "utf8")) as { devices: Array<Record<string, unknown>> };
+            expect(android.devices.find((device) => device.id === "pixel-owned")).toEqual(expect.objectContaining({
+                status: "stopped",
+                appium: null,
+                recording: null,
+            }));
+            expect(android.devices.find((device) => device.id === "pixel-stopped")?.appium).toBeNull();
+            const ios = JSON.parse(readFileSync(join(iosRoot, "devices.json"), "utf8")) as { devices: Array<Record<string, unknown>> };
+            expect(ios.devices.find((device) => device.id === "ios-owned")).toEqual(expect.objectContaining({
+                status: "stopped",
+                appium: null,
+            }));
+            const phone = JSON.parse(readFileSync(join(phoneRoot, "devices.json"), "utf8")) as { devices: Array<Record<string, unknown>> };
+            expect(phone.devices.find((device) => device.id === "phone-owned")).toEqual(expect.objectContaining({
+                status: "detached",
+                appium: null,
+                recording: null,
+            }));
+            expect(existsSync(ownerLease)).toBe(false);
+            expect(existsSync(foreignLease)).toBe(true);
+            const foreign = JSON.parse(readFileSync(join(foreignRoot, "devices.json"), "utf8")) as { devices: Array<Record<string, unknown>> };
+            expect(foreign.devices.find((device) => device.id === "foreign-pixel")).toEqual(expect.objectContaining({
+                status: "running",
+                appium: expect.objectContaining({ serverPid: 66666 }),
+            }));
+        } finally {
+            await close(server);
+            cleanupOwner(ownerA);
+            cleanupOwner(ownerB);
+        }
+    });
+
+    it("reports cleanup backend failures while still clearing readable owner state", async () => {
+        const ownerId = "79797979abababab";
+        const stale = new Error("no such process") as Error & { code: string };
+        stale.code = "ESRCH";
+        const killSpy = vi.spyOn(process, "kill").mockImplementation(() => {
+            throw stale;
+        });
+        const server = createDeviceBrokerServer({ cwd: "/project/broker-owner-cleanup-partial-test", host: "127.0.0.1", port: 0 });
+        const baseUrl = await listen(server);
+        const endpoint = ownerRpcEndpoint(baseUrl, ownerId);
+        const headers = ownerRpcHeaders(ownerId);
+        const androidRoot = writeBrokerDevices(ownerId, "android", []);
+        writeFileSync(join(androidRoot, "devices.json"), "x".repeat(300 * 1024));
+        const iosRoot = writeBrokerDevices(ownerId, "ios", [
+            {
+                id: "ios-readable",
+                status: "stopped",
+                backend: "ios-simulator",
+                appium: { authority: "host-broker", processOwner: "host-broker", startedBy: "broker.appium.start", serverPid: 88888, serverUrl: "http://127.0.0.1:8100" },
+                recording: { active: true, pid: 77777 },
+            },
+        ]);
+        writeBrokerDevices(ownerId, "ios-device", [
+            { id: "iphone-conflict", status: "attached", backend: "ios-device", udid: "REAL-LEASE-CONFLICT" },
+        ]);
+        const leaseDir = join(homedir(), ".ccc/devices/physical-leases/ios-device/locks");
+        mkdirSync(leaseDir, { recursive: true });
+        const conflictingLease = join(leaseDir, `${encodeURIComponent("REAL-LEASE-CONFLICT")}.json`);
+        writeFileSync(conflictingLease, JSON.stringify({ backend: "ios-device", hardwareId: "REAL-LEASE-CONFLICT", ownerId: "another-owner", deviceId: "iphone-conflict" }));
+
+        try {
+            const cleanup = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ method: "broker.cleanup.owner", params: {} }),
+            });
+            expect(cleanup.status).toBe(200);
+            expect(await cleanup.json()).toEqual(expect.objectContaining({
+                ok: false,
+                result: expect.objectContaining({
+                    ownerId,
+                    changedDevices: 2,
+                    failed: 2,
+                    results: expect.arrayContaining([
+                        expect.objectContaining({ stateKey: "android", ok: false, error: "owner-devices-file-too-large" }),
+                        expect.objectContaining({ stateKey: "ios", ok: true, changed: true }),
+                        expect.objectContaining({ stateKey: "ios-device", ok: true, changed: true }),
+                    ]),
+                }),
+            }));
+            expect(killSpy).toHaveBeenCalledWith(88888, "SIGTERM");
+            expect(killSpy).toHaveBeenCalledWith(77777, "SIGINT");
+            const ios = JSON.parse(readFileSync(join(iosRoot, "devices.json"), "utf8")) as { devices: Array<Record<string, unknown>> };
+            expect(ios.devices.find((device) => device.id === "ios-readable")?.appium).toBeNull();
+            expect(ios.devices.find((device) => device.id === "ios-readable")?.recording).toBeNull();
+            expect(existsSync(conflictingLease)).toBe(true);
+        } finally {
+            await close(server);
+            cleanupOwner(ownerId);
         }
     });
 

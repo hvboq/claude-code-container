@@ -319,7 +319,7 @@ describe("device-lab MCP broker Appium routing", () => {
                 result: expect.objectContaining({
                     stopped: true,
                     stalePid: false,
-                    signal: { attempted: true, ok: true },
+                    signal: expect.objectContaining({ attempted: true, ok: true }),
                 }),
             }));
             expect(killSpy).toHaveBeenCalledWith(45678, "SIGTERM");

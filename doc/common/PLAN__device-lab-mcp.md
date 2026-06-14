@@ -205,6 +205,15 @@ server, so the path must be visible to that host process. Physical Android and
 iOS devices keep the direct-provider safety rule for location mutation and
 reject broker-routed `mobile_set_location`; iOS `mobile_wait_for_app` checks
 `mobile: activeAppInfo` rather than only installed/running state.
+The broker also exposes `broker.cleanup.owner` so a CCC owner can stop
+broker-owned Appium processes, clear owner recording metadata, stop
+owner-scoped virtual devices where provider metadata is sufficient, detach
+physical-device owner leases without powering off hardware, and preserve other
+owners' state. MCP-owned broker shutdown calls this cleanup RPC before
+terminating the broker process and includes cleanup evidence in the shutdown
+response; if owner cleanup reports failed devices, shutdown still stops the
+MCP-owned broker but reports `broker-owner-cleanup-failed` instead of masking
+the failure.
 Direct-provider mobile paths still start Appium from the in-container MCP
 process as a compatibility bridge for fake-provider tests and explicitly
 reachable transports.
@@ -266,9 +275,10 @@ Broker contract status:
   in-container MCP client and host broker derive `x-ccc-device-token` from the
   owner ID plus this secret, so the token is no longer predictable from owner
   ID alone.
-- `device_broker_shutdown` stops the MCP-owned broker recorded for the current
-  owner and removes runtime metadata. The MCP process also registers a
-  best-effort exit cleanup hook for broker children it launched.
+- `device_broker_shutdown` first asks the host broker to clean the current
+  owner runtime, then stops the MCP-owned broker recorded for the current owner
+  and removes runtime metadata. The MCP process also registers a best-effort
+  exit cleanup hook for broker children it launched.
 - `device_backends` includes the same broker diagnostics so agents can decide
   whether they are in direct-provider mode or explicit host-broker mode before
   requesting lifecycle work.
@@ -324,8 +334,9 @@ Host broker daemon skeleton status:
 - `ccc devices broker serve [--host HOST] [--port PORT]` starts a small
   host-side HTTP server. The server currently exposes `GET /health`,
   `GET /status`, and owner-scoped `POST /v1/owners/<owner-id>/rpc` for
-  broker status/inventory/echo, physical lease claim/list/release, and
-  lifecycle command plan/invoke methods. It returns JSON errors for
+  broker status/inventory/echo, owner runtime cleanup, physical lease
+  claim/list/release, and lifecycle command plan/invoke methods. It returns
+  JSON errors for
   unsupported methods/routes and rejects missing owner tokens, owner mismatches,
   invalid JSON, oversized requests, invalid lease or command params,
   cross-owner lease operations, unknown methods, missing provider metadata, and

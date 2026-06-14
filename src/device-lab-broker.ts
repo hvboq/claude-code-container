@@ -30,6 +30,7 @@ const DEVICE_BROKER_APPIUM_BACKENDS = new Map([
     ["ios-simulator", "ios"],
     ["ios-device", "ios-device"],
 ]);
+const DEVICE_BROKER_STATE_BACKENDS = new Map([...DEVICE_BROKER_COMMAND_BACKENDS].map(([backend, stateKey]) => [stateKey, backend]));
 const DEVICE_BROKER_LIFECYCLE_COMMANDS = new Set(["device_status", "device_start", "device_stop", "device_delete"]);
 const LIFECYCLE_METHOD_RE = /^(device|mobile)\./;
 
@@ -214,6 +215,7 @@ export function deviceBrokerStatus(options: DeviceBrokerOptions = {}) {
             "http-appium-process-api",
             "http-appium-webdriver-session-api",
             "bounded-appium-webdriver-request-proxy",
+            "owner-runtime-cleanup-rpc",
             "high-level-mobile-broker-routing-compatible",
             "bounded-provider-command-execution",
             "explicit-mcp-autolaunch-compatible",
@@ -881,12 +883,162 @@ function brokerOwnedAppiumServerUrl(appium: unknown) {
 function terminateBrokerOwnedAppium(appium: unknown) {
     const serverPid = brokerOwnedAppiumPid(appium);
     if (!serverPid) return { attempted: false, ok: true };
-    try {
-        process.kill(serverPid, "SIGTERM");
-        return { attempted: true, ok: true };
-    } catch (error) {
-        return { attempted: true, ok: false, error: error instanceof Error ? error.message : String(error) };
+    return processSignal(serverPid, "SIGTERM");
+}
+
+function processSignal(pid: unknown, signal: NodeJS.Signals) {
+    if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) {
+        return { attempted: false, ok: true };
     }
+    try {
+        process.kill(pid, signal);
+        return { attempted: true, ok: true, pid, signal };
+    } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        const code = error && typeof error === "object" && "code" in error ? String((error as { code?: unknown }).code) : null;
+        return { attempted: true, ok: code === "ESRCH", stale: code === "ESRCH", pid, signal, error: detail };
+    }
+}
+
+function deviceHasRuntimeMetadata(record: Record<string, unknown>) {
+    return record.appium !== undefined || record.recording !== undefined;
+}
+
+function cleanupOwnerPhysicalLease(ownerId: string, stateKey: string, record: Record<string, unknown>) {
+    const hardwareId = stateKey === "android-device"
+        ? (typeof record.serial === "string" ? record.serial : "")
+        : (typeof record.udid === "string" ? record.udid : "");
+    if (!hardwareId) return { attempted: false, ok: true };
+    const released = releasePhysicalBrokerLease(ownerId, { backend: stateKey, hardwareId, deviceId: record.id });
+    return {
+        attempted: true,
+        ok: released.status === 200 || released.status === 404,
+        status: released.status,
+        payload: released.payload,
+    };
+}
+
+function shouldStopOwnerDevice(stateKey: string, status: unknown) {
+    if (stateKey === "android-device" || stateKey === "ios-device") return false;
+    return ["running", "booted", "started", "starting"].includes(String(status || "").toLowerCase());
+}
+
+function cleanupOwnerDeviceRuntime(ownerId: string, stateKey: string, device: unknown, normalized: ReturnType<typeof normalizeBrokerOptions>, options: { stopDevices: boolean; detachPhysical: boolean }) {
+    if (!device || typeof device !== "object" || Array.isArray(device)) {
+        return { device, changed: false, result: { skipped: true, reason: "invalid-device-record" } };
+    }
+    const record = device as Record<string, unknown>;
+    const id = typeof record.id === "string" ? record.id : null;
+    const backend = DEVICE_BROKER_STATE_BACKENDS.get(stateKey) || stateKey;
+    const result: Record<string, unknown> = { stateKey, backend, deviceId: id, changed: false };
+    let updated = { ...record };
+    let changed = false;
+
+    if (record.appium !== undefined) {
+        const signal = terminateBrokerOwnedAppium(record.appium);
+        updated.appium = null;
+        changed = true;
+        result.appium = { cleared: true, signal };
+    }
+
+    if (record.recording !== undefined) {
+        const recording = record.recording && typeof record.recording === "object" ? record.recording as Record<string, unknown> : {};
+        const signal = processSignal(recording.pid, "SIGINT");
+        updated.recording = null;
+        changed = true;
+        result.recording = { cleared: true, signal };
+    }
+
+    if ((stateKey === "android-device" || stateKey === "ios-device") && options.detachPhysical) {
+        const lease = cleanupOwnerPhysicalLease(ownerId, stateKey, record);
+        if (updated.status !== "detached") {
+            updated.status = "detached";
+            changed = true;
+        }
+        result.physical = { detached: true, poweredOff: false, disconnected: false, lease };
+    } else if (options.stopDevices && id && shouldStopOwnerDevice(stateKey, record.status)) {
+        const parsed = { ok: true as const, backend, stateKey, command: "device_stop", deviceId: id, force: true, dryRun: false };
+        const providerCommand = providerCommandFor(parsed, record, normalized);
+        if ("error" in providerCommand) {
+            result.stop = { attempted: false, ok: false, error: providerCommand.error, missing: providerCommand.missing };
+        } else {
+            const execution = normalized.commandRunner(providerCommand, {
+                timeoutMs: normalized.commandTimeoutMs,
+                outputLimit: DEVICE_BROKER_COMMAND_OUTPUT_LIMIT,
+            });
+            const ok = commandSucceeded(execution);
+            result.stop = { attempted: true, ok, execution };
+            if (ok) {
+                updated.status = "stopped";
+                changed = true;
+            }
+        }
+    }
+
+    if (changed) updated.updatedAt = new Date().toISOString();
+    result.changed = changed;
+    if (!changed && !deviceHasRuntimeMetadata(record)) result.skipped = true;
+    return { device: changed ? updated : device, changed, result };
+}
+
+function cleanupOwnerRuntime(ownerId: string, params: unknown, normalized: ReturnType<typeof normalizeBrokerOptions>) {
+    const input = params && typeof params === "object" && !Array.isArray(params) ? params as Record<string, unknown> : {};
+    const stopDevices = input.stopDevices !== false;
+    const detachPhysical = input.detachPhysical !== false;
+    const backendFilter = typeof input.backend === "string"
+        ? DEVICE_BROKER_BACKEND_STATE_KEYS.includes(input.backend) ? input.backend : DEVICE_BROKER_COMMAND_BACKENDS.get(input.backend)
+        : null;
+    if (input.backend !== undefined && !backendFilter) {
+        return { status: 400, payload: { ok: false, error: "invalid-cleanup-backend", allowed: [...DEVICE_BROKER_BACKEND_STATE_KEYS, ...DEVICE_BROKER_COMMAND_BACKENDS.keys()] } };
+    }
+    const stateKeys = backendFilter ? [backendFilter] : DEVICE_BROKER_BACKEND_STATE_KEYS;
+    const results = [];
+    let changedDevices = 0;
+    let failed = 0;
+    for (const stateKey of stateKeys) {
+        let devices: unknown[];
+        try {
+            devices = readOwnerDevices(ownerId, stateKey);
+        } catch {
+            failed += 1;
+            results.push({ stateKey, ok: false, error: "owner-devices-file-too-large" });
+            continue;
+        }
+        let backendChanged = false;
+        const deviceResults: unknown[] = [];
+        const updatedDevices = devices.map((device) => {
+            const cleanup = cleanupOwnerDeviceRuntime(ownerId, stateKey, device, normalized, { stopDevices, detachPhysical });
+            if (cleanup.changed) {
+                backendChanged = true;
+                changedDevices += 1;
+            }
+            deviceResults.push(cleanup.result);
+            const stop = cleanup.result && typeof cleanup.result === "object" ? (cleanup.result as { stop?: { ok?: boolean; attempted?: boolean }; appium?: { signal?: { ok?: boolean; attempted?: boolean } }; recording?: { signal?: { ok?: boolean; attempted?: boolean } }; physical?: { lease?: { ok?: boolean; attempted?: boolean } } }) : {};
+            if (stop.stop?.attempted && !stop.stop.ok) failed += 1;
+            if (stop.appium?.signal?.attempted && !stop.appium.signal.ok) failed += 1;
+            if (stop.recording?.signal?.attempted && !stop.recording.signal.ok) failed += 1;
+            if (stop.physical?.lease?.attempted && !stop.physical.lease.ok) failed += 1;
+            return cleanup.device;
+        });
+        if (backendChanged) writeOwnerDevices(ownerId, stateKey, updatedDevices);
+        results.push({ stateKey, ok: true, changed: backendChanged, devices: deviceResults });
+    }
+    return {
+        status: 200,
+        payload: {
+            ok: failed === 0,
+            result: {
+                ownerId,
+                cleaned: true,
+                stopDevices,
+                detachPhysical,
+                changedDevices,
+                failed,
+                results,
+                authority: "host-broker",
+            },
+        },
+    };
 }
 
 function validateAppiumListParams(params: unknown): AppiumParamError | AppiumListParamSuccess {
@@ -1873,6 +2025,7 @@ async function handleBrokerRpc(ownerId: string, body: unknown, normalized: Retur
     if (method === "broker.echo") {
         return { status: 200, payload: { ok: true, result: { ownerId, params: rpc.params ?? null } } };
     }
+    if (method === "broker.cleanup.owner") return cleanupOwnerRuntime(ownerId, rpc.params, normalized);
     if (method === "broker.lease.claim") return claimPhysicalLease(ownerId, rpc.params);
     if (method === "broker.lease.list") return listPhysicalBrokerLeases(ownerId, rpc.params);
     if (method === "broker.lease.release") return releasePhysicalBrokerLease(ownerId, rpc.params);

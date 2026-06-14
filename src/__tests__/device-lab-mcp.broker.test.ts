@@ -204,10 +204,16 @@ describe("device-lab MCP", () => {
             ok: true,
             stopped: true,
             runtime: expect.objectContaining({ pid: firstPayload.launch.runtime.pid }),
+            cleanup: expect.objectContaining({
+                ok: true,
+                method: "broker.cleanup.owner",
+                result: expect.objectContaining({ cleaned: true, ownerId: firstPayload.launch.runtime.ownerId }),
+            }),
         }));
         expect(existsSync(statusPayload.state.runtimeFile)).toBe(false);
         brokerLog = readFileSync(logPath, "utf8");
         expect(brokerLog).toContain(`auth-ok ${firstPayload.launch.runtime.ownerId}`);
+        expect(brokerLog).toContain(`cleanup-owner ${firstPayload.launch.runtime.ownerId}`);
         rmSync(join(homeDir, ".ccc/devices/owners", firstPayload.launch.runtime.ownerId, "windows"), { recursive: true, force: true });
     });
 
@@ -247,6 +253,48 @@ describe("device-lab MCP", () => {
         expect(existsSync(statusPayload.state.runtimeFile)).toBe(true);
         process.kill(launchedPayload.launch.runtime.pid, "SIGKILL");
         rmSync(statusPayload.state.runtimeFile, { force: true });
+    });
+
+    it("reports owner cleanup failure during broker shutdown while still stopping the MCP-owned broker", { timeout: TIMEOUT }, async () => {
+        const port = await freePort();
+        const logPath = join(homeDir, "fake-ccc-broker-cleanup-fail.log");
+        installFakeCccBroker(pathDir, logPath, { cleanupOk: false });
+        const launched = await client.callTool({
+            name: "device_broker_rpc",
+            arguments: {
+                method: "broker.echo",
+                autolaunch: true,
+                hostCandidates: ["127.0.0.1"],
+                port,
+                timeoutMs: 300,
+                launchTimeoutMs: 3000,
+            },
+        });
+        const launchedPayload = JSON.parse(((launched.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
+            ok: boolean;
+            launch: { runtime: { pid: number; ownerId: string } };
+        };
+        expect(launchedPayload.ok).toBe(true);
+        const status = await client.callTool({
+            name: "device_broker_status",
+            arguments: { probe: true, hostCandidates: ["127.0.0.1"], port, timeoutMs: 300 },
+        });
+        const statusPayload = JSON.parse(((status.content as Array<{ text?: string }>)[0].text ?? "{}")) as { state: { runtimeFile: string } };
+
+        const shutdown = await client.callTool({ name: "device_broker_shutdown", arguments: {} });
+        expect(JSON.parse(((shutdown.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
+            ok: false,
+            error: "broker-owner-cleanup-failed",
+            stopped: true,
+            cleanup: expect.objectContaining({
+                ok: true,
+                method: "broker.cleanup.owner",
+                result: expect.objectContaining({ failed: 1 }),
+            }),
+        }));
+        expect(existsSync(statusPayload.state.runtimeFile)).toBe(false);
+        const brokerLog = readFileSync(logPath, "utf8");
+        expect(brokerLog).toContain(`cleanup-owner ${launchedPayload.launch.runtime.ownerId}`);
     });
 
     it("cleans an MCP-owned broker child on MCP process SIGTERM", { timeout: TIMEOUT }, async () => {
