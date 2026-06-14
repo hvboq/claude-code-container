@@ -510,6 +510,54 @@ setInterval(() => {}, 1000);
         rmSync(statusPayload.state.runtimeFile, { force: true });
     });
 
+    it("ignores unmanaged runtime metadata for implicit lifecycle broker routing", { timeout: TIMEOUT }, async () => {
+        const requests: string[] = [];
+        const server = createServer((req, res) => {
+            requests.push(req.url || "");
+            res.statusCode = 500;
+            res.setHeader("content-type", "application/json");
+            res.end(JSON.stringify({ ok: false, error: "unmanaged-runtime-used" }));
+        });
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        const address = server.address() as AddressInfo;
+        const status = await client.callTool({ name: "device_broker_status", arguments: {} });
+        const statusPayload = JSON.parse(((status.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
+            ownerId: string;
+            state: { runtimeFile: string };
+        };
+        const ownerRoot = join(homeDir, ".ccc/devices/owners", statusPayload.ownerId);
+        mkdirSync(join(homeDir, ".ccc/devices/broker"), { recursive: true });
+        mkdirSync(join(ownerRoot, "windows"), { recursive: true });
+        const unmanagedRuntime = {
+            ownerId: statusPayload.ownerId,
+            pid: process.pid,
+            host: "127.0.0.1",
+            port: address.port,
+            managedBy: "external-service-manager",
+        };
+        writeFileSync(statusPayload.state.runtimeFile, JSON.stringify(unmanagedRuntime));
+        writeFileSync(join(ownerRoot, "windows", "devices.json"), JSON.stringify({
+            devices: [{ id: "win-unmanaged-runtime-direct", backend: "windows-sandbox", status: "stopped", configPath: "C:/ccc/unmanaged.wsb" }],
+        }));
+        try {
+            const result = await client.callTool({
+                name: "device_status",
+                arguments: { deviceId: "win-unmanaged-runtime-direct" },
+            });
+            expect(result.isError).not.toBe(true);
+            expect(JSON.parse(((result.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
+                device: expect.objectContaining({ id: "win-unmanaged-runtime-direct", status: "stopped" }),
+                backend: expect.objectContaining({ name: "windows-sandbox" }),
+            }));
+            expect(requests).toEqual([]);
+            expect(JSON.parse(readFileSync(statusPayload.state.runtimeFile, "utf8"))).toEqual(unmanagedRuntime);
+        } finally {
+            await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+            rmSync(statusPayload.state.runtimeFile, { force: true });
+            rmSync(join(ownerRoot, "windows"), { recursive: true, force: true });
+        }
+    });
+
     it("clamps explicit broker probe candidate count and timeout", { timeout: TIMEOUT }, async () => {
         const candidates = Array.from({ length: 12 }, (_, index) => `127.0.0.${index + 1}`);
         const result = await client.callTool({

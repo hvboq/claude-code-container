@@ -131,9 +131,12 @@ Patterns to avoid as defaults:
     `device_broker_status` and `device_backends.broker` without starting a
     daemon by default. Broker tools can explicitly autolaunch the HTTP broker
     and record MCP-owned runtime metadata. Normal backend lifecycle tools use
-    direct-provider mode by default, but `device_status`, `device_start`,
-    `device_stop`, and `device_delete` can explicitly opt into broker routing
-    with `broker: true`, `viaBroker: true`, or `autolaunch: true`.
+    direct-provider mode when no broker is reachable, but `device_status`,
+    `device_start`, `device_stop`, and `device_delete` now route through a
+    reachable owner broker automatically when broker inventory confirms the
+    target device. They still support explicit broker routing with
+    `broker: true`, `viaBroker: true`, or `autolaunch: true`, and
+    `implicitBroker: false` keeps direct-provider behavior for diagnostics.
 
 3. Backend adapters
    - `android-emulator`: Android SDK emulator and `adb`.
@@ -313,16 +316,19 @@ Broker contract status:
   missing-metadata/provider failures. Physical Android/iOS stop/delete commands
   are safety no-ops rather than host power/disconnect operations.
 - `device_status`, `device_start`, `device_stop`, and `device_delete` preserve
-  direct-provider behavior by default, but can opt into the same broker command
-  route with `broker: true`, `viaBroker: true`, or `autolaunch: true`. When
-  `backend` is omitted, the MCP server infers the backend from the current
-  owner-scoped device id before contacting a broker and returns structured JSON
-  inference errors if the device id is missing, unknown, or ambiguous.
+  direct-provider behavior when no broker is reachable. When a broker endpoint
+  is explicitly supplied or an MCP-owned broker runtime is recorded, these
+  lifecycle tools first read broker inventory and route matching owner devices
+  through `broker.command.invoke` without requiring `broker` or `viaBroker`
+  flags. If `backend` is omitted, broker inventory can infer it from the owner
+  device id; `implicitBroker: false` skips this automatic route. Explicit
+  broker routing with `broker: true`, `viaBroker: true`, or `autolaunch: true`
+  remains supported.
 - Environment variables are not required for broker discovery, RPC, physical
   lease/lifecycle command operations, or broker-routed Appium mobile actions.
-  Implicit default broker routing for every direct-provider tool, Apple device
-  pairing/trust bootstrap through the broker, and permanent host service manager
-  integration remain deferred.
+  Implicit default broker routing for non-lifecycle direct-provider tools,
+  Apple device pairing/trust bootstrap through the broker, and permanent host
+  service manager integration remain deferred.
 
 Host broker daemon skeleton status:
 
@@ -342,10 +348,11 @@ Host broker daemon skeleton status:
   cross-owner lease operations, unknown methods, missing provider metadata, and
   failed provider commands.
 - MCP can now explicitly autolaunch and shut down this broker for broker tools
-  plus opt-in lifecycle and mobile Appium tools. The current in-container MCP
-  remains in direct-provider mode by default for normal backend tools until
-  implicit default broker routing and permanent host service-manager integration
-  are implemented.
+  plus mobile Appium tools, and lifecycle tools can automatically use an
+  already reachable owner broker. The current in-container MCP remains in
+  direct-provider mode for non-lifecycle backend tools until broader implicit
+  broker routing and permanent host service-manager integration are
+  implemented.
 
 ## MCP tools
 

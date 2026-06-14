@@ -44,6 +44,26 @@ function readBrokerRuntime() {
     }
 }
 
+export function implicitBrokerProbeOptions(options = {}) {
+    if (Array.isArray(options.hostCandidates) || Number.isInteger(options.port)) {
+        const probe = normalizeProbeOptions({ ...options, probe: true });
+        return {
+            hostCandidates: probe.hostCandidates,
+            port: probe.port,
+            timeoutMs: Number.isFinite(options.timeoutMs) ? probe.timeoutMs : 250,
+        };
+    }
+    const runtime = readBrokerRuntime();
+    if (runtime?.ownerId !== ownerId()) return null;
+    if (runtime.managedBy !== "device-lab-mcp") return null;
+    if (!runtime.host || !Number.isInteger(runtime.port)) return null;
+    return {
+        hostCandidates: [runtime.host],
+        port: runtime.port,
+        timeoutMs: Number.isFinite(options.timeoutMs) ? normalizeProbeOptions(options).timeoutMs : 250,
+    };
+}
+
 function writeBrokerRuntime(runtime) {
     mkdirSync(join(brokerStateRoot(), "broker"), { recursive: true });
     writeFileSync(brokerRuntimeFile(), JSON.stringify(runtime, null, 2), { mode: 0o600 });
@@ -801,6 +821,7 @@ export async function brokerStatus(options = {}) {
             "explicit broker RPC diagnostic transport",
             "explicit broker physical lease diagnostics",
             "explicit broker lifecycle command dry-run diagnostics",
+            "implicit broker lifecycle routing for reachable broker devices",
             "explicit broker Appium process/session/request routing",
             "opt-in high-level mobile broker Appium routing",
             "lazy host broker autolaunch",
@@ -810,7 +831,7 @@ export async function brokerStatus(options = {}) {
         ],
         deferred: [
             "permanent host service manager integration",
-            "implicit default broker routing for every direct-provider tool",
+            "implicit default broker routing for non-lifecycle direct-provider tools",
         ],
         note: "Device backends remain lazy. Broker autolaunch starts only the broker process and does not start emulators, simulators, sandboxes, VMs, Appium, or provider tools.",
     };

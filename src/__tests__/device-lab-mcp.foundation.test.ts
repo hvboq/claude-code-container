@@ -236,6 +236,7 @@ describe("device-lab MCP foundation and definitions", () => {
                 backend: expect.objectContaining({ enum: ["android-emulator", "android-device", "ios-simulator", "ios-device", "windows-sandbox", "macos-vm"] }),
                 broker: expect.objectContaining({ type: "boolean" }),
                 viaBroker: expect.objectContaining({ type: "boolean" }),
+                implicitBroker: expect.objectContaining({ type: "boolean" }),
                 autolaunch: expect.objectContaining({ type: "boolean" }),
                 dryRun: expect.objectContaining({ type: "boolean" }),
             }),
@@ -368,11 +369,12 @@ describe("device-lab MCP foundation and definitions", () => {
         expect(payload.implemented).toContain("broker contract inspection");
         expect(payload.implemented).toContain("lazy host broker autolaunch");
         expect(payload.implemented).toContain("secret-backed broker owner token auth");
+        expect(payload.implemented).toContain("implicit broker lifecycle routing for reachable broker devices");
         expect(payload.implemented).toContain("explicit broker Appium process/session/request routing");
         expect(payload.implemented).toContain("opt-in high-level mobile broker Appium routing");
         expect(payload.deferred).not.toContain("host broker daemon launcher");
         expect(payload.deferred).not.toContain("strong broker authentication token handshake");
-        expect(payload.deferred).toContain("implicit default broker routing for every direct-provider tool");
+        expect(payload.deferred).toContain("implicit default broker routing for non-lifecycle direct-provider tools");
         expect(payload.deferred).not.toContain("full direct-provider routing parity through broker");
     });
 

@@ -7,7 +7,7 @@ import { handleIosTool, iosBackend, listIosDevices } from "./backends/ios-simula
 import { handleIosRealTool, iosRealBackend, listIosRealDevices } from "./backends/ios-device.mjs";
 import { handleMacosTool, listMacosDevices, macosBackend } from "./backends/macos-vm.mjs";
 import { handleWindowsTool, listWindowsDevices, windowsBackend } from "./backends/windows-sandbox.mjs";
-import { brokerAppium, brokerCommand, brokerLease, brokerPhysical, brokerRpc, brokerShutdown, brokerStatus } from "./broker.mjs";
+import { brokerAppium, brokerCommand, brokerLease, brokerPhysical, brokerRpc, brokerShutdown, brokerStatus, implicitBrokerProbeOptions } from "./broker.mjs";
 import { ownerId } from "./context.mjs";
 import { currentDisplayTarget, handleDisplayTool, x11Available } from "./display/x11.mjs";
 import { jsonResult, textResult } from "./responses.mjs";
@@ -16,6 +16,14 @@ import { TOOLS } from "./tools.mjs";
 const FLOW_MAX_STEPS = 50;
 const FLOW_ALLOWED_DEVICE_TOOLS = new Set(["device_status", "device_screenshot"]);
 const BROKER_LIFECYCLE_COMMANDS = new Set(["device_status", "device_start", "device_stop", "device_delete"]);
+const LIFECYCLE_STATE_BACKENDS = new Map([
+    ["android", "android-emulator"],
+    ["android-device", "android-device"],
+    ["ios", "ios-simulator"],
+    ["ios-device", "ios-device"],
+    ["windows", "windows-sandbox"],
+    ["macos", "macos-vm"],
+]);
 const BROKER_MOBILE_ACTIONS = new Set([
     "mobile_session_status",
     "mobile_dump_ui",
@@ -90,6 +98,10 @@ function wantsBrokerLifecycle(name, args) {
     return BROKER_LIFECYCLE_COMMANDS.has(name) && (args?.broker === true || args?.viaBroker === true || args?.autolaunch === true);
 }
 
+function optsOutOfImplicitBroker(args) {
+    return args?.broker === false || args?.viaBroker === false || args?.implicitBroker === false;
+}
+
 function wantsBrokerMobile(name, args) {
     return BROKER_MOBILE_ACTIONS.has(name) && (args?.broker === true || args?.viaBroker === true || args?.autolaunch === true);
 }
@@ -110,6 +122,20 @@ function inferLifecycleBackend(deviceId) {
     const matches = [];
     for (const [backend, devices] of lifecycleBackendDevices()) {
         if ((devices || []).some((device) => device?.id === deviceId)) matches.push(backend);
+    }
+    if (matches.length === 1) return { ok: true, backend: matches[0] };
+    if (matches.length > 1) return { ok: false, error: "ambiguous-device-backend", matches };
+    return { ok: false, error: "device-backend-not-found" };
+}
+
+function inferBrokerInventoryLifecycleBackend(inventory, deviceId) {
+    const matches = [];
+    const backends = Array.isArray(inventory?.result?.backends) ? inventory.result.backends : [];
+    for (const entry of backends) {
+        const backend = LIFECYCLE_STATE_BACKENDS.get(entry?.stateKey);
+        if (!backend) continue;
+        const devices = Array.isArray(entry?.devices) ? entry.devices : [];
+        if (devices.some((device) => device?.id === deviceId)) matches.push(backend);
     }
     if (matches.length === 1) return { ok: true, backend: matches[0] };
     if (matches.length > 1) return { ok: false, error: "ambiguous-device-backend", matches };
@@ -398,6 +424,41 @@ async function handleBrokerLifecycleTool(name, args) {
     }));
 }
 
+async function maybeHandleImplicitBrokerLifecycleTool(name, args) {
+    if (!BROKER_LIFECYCLE_COMMANDS.has(name) || optsOutOfImplicitBroker(args)) return null;
+    const probe = implicitBrokerProbeOptions(args || {});
+    if (!probe) return null;
+    const deviceId = typeof args?.deviceId === "string" ? args.deviceId : "";
+    if (!deviceId) return null;
+    const inventory = await brokerRpc({ ...probe, method: "broker.inventory" });
+    if (!inventory.ok) return null;
+    const inventoryBackend = inferBrokerInventoryLifecycleBackend(inventory, deviceId);
+    if (!inventoryBackend.ok) {
+        if (inventoryBackend.error === "device-backend-not-found") return null;
+        return jsonResult({
+            ok: false,
+            error: inventoryBackend.error,
+            deviceId,
+            matches: inventoryBackend.matches || [],
+            routedBy: "device-lifecycle-broker-implicit",
+        });
+    }
+    const requestedBackend = typeof args?.backend === "string" && args.backend ? args.backend : "";
+    if (requestedBackend && requestedBackend !== inventoryBackend.backend) return null;
+    const result = await brokerCommand({
+        ...args,
+        ...probe,
+        autolaunch: false,
+        action: "invoke",
+        backend: inventoryBackend.backend,
+        command: name,
+        deviceId,
+        dryRun: args?.dryRun === true,
+    });
+    if (!result.ok && result.error === "broker-rpc-unavailable") return null;
+    return jsonResult({ ...result, routedBy: "device-lifecycle-broker-implicit" });
+}
+
 async function handleBrokerMobileTool(name, args) {
     const deviceId = typeof args?.deviceId === "string" ? args.deviceId : "";
     const backend = typeof args?.backend === "string" && args.backend ? args.backend : inferMobileBackend(deviceId);
@@ -509,6 +570,9 @@ async function handleBrokerMobileTool(name, args) {
 async function dispatchTool(name, args) {
     if (wantsBrokerLifecycle(name, args)) return handleBrokerLifecycleTool(name, args);
     if (wantsBrokerMobile(name, args)) return handleBrokerMobileTool(name, args);
+
+    const implicitBrokerLifecycleResult = await maybeHandleImplicitBrokerLifecycleTool(name, args);
+    if (implicitBrokerLifecycleResult) return implicitBrokerLifecycleResult;
 
     const androidResult = await handleAndroidTool(name, args);
     if (androidResult) return androidResult;

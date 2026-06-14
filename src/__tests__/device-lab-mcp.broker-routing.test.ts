@@ -1,4 +1,5 @@
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "fs";
+import { createServer } from "http";
 import { AddressInfo } from "net";
 import { homedir } from "os";
 import { join } from "path";
@@ -543,6 +544,27 @@ describe("device-lab MCP broker routing", () => {
                 }),
             }));
 
+            const implicitLifecycleStatus = await client.callTool({
+                name: "device_status",
+                arguments: {
+                    deviceId: "win-broker-plan",
+                    hostCandidates: ["127.0.0.1"],
+                    port: address.port,
+                    timeoutMs: 500,
+                },
+            });
+            expect(implicitLifecycleStatus.isError).not.toBe(true);
+            expect(JSON.parse(((implicitLifecycleStatus.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
+                ok: true,
+                routedBy: "device-lifecycle-broker-implicit",
+                result: expect.objectContaining({
+                    backend: "windows-sandbox",
+                    command: "device_status",
+                    deviceId: "win-broker-plan",
+                    invoked: true,
+                }),
+            }));
+
             const lifecycleStop = await client.callTool({
                 name: "device_stop",
                 arguments: {
@@ -564,6 +586,29 @@ describe("device-lab MCP broker routing", () => {
                     invoked: false,
                     dryRun: true,
                     execution: expect.objectContaining({ mode: "dry-run", mutatesHost: false }),
+                }),
+            }));
+
+            const implicitLifecycleStop = await client.callTool({
+                name: "device_stop",
+                arguments: {
+                    deviceId: "win-broker-plan",
+                    backend: "windows-sandbox",
+                    dryRun: true,
+                    hostCandidates: ["127.0.0.1"],
+                    port: address.port,
+                    timeoutMs: 500,
+                },
+            });
+            expect(implicitLifecycleStop.isError).not.toBe(true);
+            expect(JSON.parse(((implicitLifecycleStop.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
+                ok: true,
+                routedBy: "device-lifecycle-broker-implicit",
+                result: expect.objectContaining({
+                    backend: "windows-sandbox",
+                    command: "device_stop",
+                    invoked: false,
+                    dryRun: true,
                 }),
             }));
 
@@ -619,6 +664,81 @@ describe("device-lab MCP broker routing", () => {
         } finally {
             await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
             rmSync(ownerRoot, { recursive: true, force: true });
+        }
+    });
+
+    it("falls back to direct lifecycle providers when implicit broker routing is unavailable", { timeout: TIMEOUT }, async () => {
+        const status = await client.callTool({ name: "device_broker_status", arguments: {} });
+        const owner = JSON.parse(((status.content as Array<{ text?: string }>)[0].text ?? "{}")) as { ownerId: string };
+        const ownerRoot = join(homedir(), ".ccc/devices/owners", owner.ownerId);
+        mkdirSync(join(ownerRoot, "windows"), { recursive: true });
+        writeFileSync(join(ownerRoot, "windows", "devices.json"), JSON.stringify({
+            devices: [{ id: "win-local-direct", backend: "windows-sandbox", status: "stopped", configPath: "C:/ccc/local.wsb" }],
+        }));
+        try {
+            const result = await client.callTool({
+                name: "device_status",
+                arguments: {
+                    deviceId: "win-local-direct",
+                    backend: "windows-sandbox",
+                    hostCandidates: ["127.0.0.1"],
+                    port: 9,
+                    timeoutMs: 50,
+                },
+            });
+            expect(result.isError).not.toBe(true);
+            expect(JSON.parse(((result.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
+                device: expect.objectContaining({ id: "win-local-direct", status: "stopped" }),
+                backend: expect.objectContaining({ name: "windows-sandbox" }),
+            }));
+        } finally {
+            rmSync(join(ownerRoot, "windows"), { recursive: true, force: true });
+        }
+    });
+
+    it("falls back to direct lifecycle providers when a reachable broker does not own the device", { timeout: TIMEOUT }, async () => {
+        const methods: string[] = [];
+        const server = createServer(async (req, res) => {
+            let rawBody = "";
+            for await (const chunk of req) rawBody += chunk;
+            const body = JSON.parse(rawBody || "{}") as { method?: string };
+            methods.push(String(body.method || ""));
+            res.setHeader("content-type", "application/json");
+            if (body.method === "broker.inventory") {
+                res.end(JSON.stringify({ ok: true, result: { backends: [] } }));
+                return;
+            }
+            res.statusCode = 500;
+            res.end(JSON.stringify({ ok: false, error: "unexpected-broker-command" }));
+        });
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        const address = server.address() as AddressInfo;
+        const status = await client.callTool({ name: "device_broker_status", arguments: {} });
+        const owner = JSON.parse(((status.content as Array<{ text?: string }>)[0].text ?? "{}")) as { ownerId: string };
+        const ownerRoot = join(homedir(), ".ccc/devices/owners", owner.ownerId);
+        mkdirSync(join(ownerRoot, "windows"), { recursive: true });
+        writeFileSync(join(ownerRoot, "windows", "devices.json"), JSON.stringify({
+            devices: [{ id: "win-direct-only", backend: "windows-sandbox", status: "stopped", configPath: "C:/ccc/direct-only.wsb" }],
+        }));
+        try {
+            const result = await client.callTool({
+                name: "device_status",
+                arguments: {
+                    deviceId: "win-direct-only",
+                    hostCandidates: ["127.0.0.1"],
+                    port: address.port,
+                    timeoutMs: 500,
+                },
+            });
+            expect(result.isError).not.toBe(true);
+            expect(JSON.parse(((result.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
+                device: expect.objectContaining({ id: "win-direct-only", status: "stopped" }),
+                backend: expect.objectContaining({ name: "windows-sandbox" }),
+            }));
+            expect(methods).toEqual(["broker.inventory"]);
+        } finally {
+            await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+            rmSync(join(ownerRoot, "windows"), { recursive: true, force: true });
         }
     });
 
