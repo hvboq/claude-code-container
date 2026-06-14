@@ -263,11 +263,11 @@ Broker contract status:
   capped at eight host candidates and 2000ms per candidate.
 - When called with `autolaunch: true`, `device_broker_status`,
   `device_broker_rpc`, `device_broker_lease`, `device_broker_attach`,
-  `device_broker_command`, `device_broker_service`, and opt-in lifecycle tools
-  first reuse a healthy broker if one is reachable, then check owner-scoped
-  runtime metadata, and finally start `ccc devices broker serve --host
-  <host> --port <port>` only for the broker process. This does not start
-  emulators, simulators, sandboxes, VMs, Appium, or provider tools.
+  `device_broker_apple`, `device_broker_command`, `device_broker_service`, and
+  opt-in lifecycle tools first reuse a healthy broker if one is reachable, then
+  check owner-scoped runtime metadata, and finally start `ccc devices broker
+  serve --host <host> --port <port>` only for the broker process. This does
+  not start emulators, simulators, sandboxes, VMs, Appium, or provider tools.
 - MCP-owned broker launches write runtime metadata under
   `~/.ccc/devices/broker/runtime.json`, including `pid`, `ownerId`, `host`,
   `port`, command/args, log path, `startedAt`, and `managedBy:
@@ -314,6 +314,14 @@ Broker contract status:
   attach is accepted only for devices already visible as network/Wi-Fi devices.
   Detach removes only owner state and owner leases, never powering off, erasing,
   globally disconnecting, or pairing the real device.
+- `device_broker_apple` reports iOS real-device Apple trust, Developer Mode,
+  and Xcode network-pairing readiness through the host broker. It uses
+  `xcrun xctrace list devices` to report USB/network visibility, selected UDID
+  state, attach readiness, and manual remediation steps. It does not bypass or
+  automate the iOS Trust This Computer prompt, Developer Mode approval, or
+  Xcode network-pairing UI. `pair` and `connect` return explicit
+  manual-required diagnostics unless the device is already visible as a network
+  device, in which case `connect` is a no-op readiness acknowledgement.
 - `device_broker_command` explicitly plans, dry-runs, or invokes owner-scoped
   lifecycle commands through a running or explicitly autolaunched broker. It
   supports allowlisted `device_status`, `device_start`, `device_stop`, and
@@ -341,8 +349,7 @@ Broker contract status:
   when no broker is reachable.
 - Environment variables are not required for broker discovery, RPC, physical
   lease/lifecycle command operations, or broker-routed Appium mobile actions.
-  Mutating non-lifecycle direct-provider broker routes, Apple device
-  pairing/trust bootstrap through the broker, and host toolchain cache
+  Mutating non-lifecycle direct-provider broker routes and host toolchain cache
   persistence hardening remain deferred.
 
 Host broker daemon skeleton status:
@@ -357,8 +364,9 @@ Host broker daemon skeleton status:
   broker status/inventory/echo, owner runtime cleanup, physical lease
   claim/list/release, lifecycle command plan/invoke methods, and read-only
   `broker.device.tool.invoke` routes for `device_inventory` and
-  `device_record_video_status`. It also exposes `broker.service.manager` for
-  authenticated status/install/uninstall/start/stop service-manager actions.
+  `device_record_video_status`. It also exposes `broker.apple.trust` for iOS
+  real-device trust/network-pairing diagnostics and `broker.service.manager`
+  for authenticated status/install/uninstall/start/stop service-manager actions.
   Linux hosts use a user `systemd` unit, macOS hosts use a user LaunchAgent,
   Windows hosts use a user scheduled task, and unsupported or missing managers
   return explicit diagnostics. Host service-manager mutation records the
@@ -880,9 +888,13 @@ Physical iOS device attachment status:
   under `~/.ccc/devices/physical-leases/ios-device/locks`, so two CCC owners
   cannot attach and command the same iPhone/iPad at the same time.
 - The host broker exposes iOS physical leases through `device_broker_lease` and
-  physical attach/detach/list through `device_broker_attach`. Broker attach
-  validates the UDID through `xcrun xctrace list devices`; Apple network pairing
-  and trust bootstrap remain outside CCC and must already be satisfied.
+  physical attach/detach/list through `device_broker_attach`. It also exposes
+  `device_broker_apple` for Apple trust and Xcode network-pairing readiness
+  diagnostics. Broker attach validates the UDID through `xcrun xctrace list
+  devices`; Apple trust and network pairing must still be completed through the
+  normal macOS/iOS prompts and Xcode UI, but agents can now inspect the current
+  host-visible state and manual-required remediation through the broker before
+  attach.
 - `device_start` is a no-op readiness acknowledgement; `device_stop` and
   teardown cleanup clear owner-scoped Appium/recording/pid metadata but never
   call `simctl shutdown`, erase, power off, or disconnect the physical device.

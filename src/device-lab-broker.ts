@@ -35,6 +35,7 @@ const DEVICE_BROKER_LIFECYCLE_COMMANDS = new Set(["device_status", "device_start
 const LIFECYCLE_METHOD_RE = /^(device|mobile)\./;
 const DEVICE_BROKER_TOOL_METHODS = new Set(["device_inventory", "device_record_video_status"]);
 const DEVICE_BROKER_SERVICE_ACTIONS = new Set(["status", "install", "uninstall", "start", "stop"]);
+const DEVICE_BROKER_APPLE_TRUST_ACTIONS = new Set(["status", "pair", "connect"]);
 const DEVICE_BROKER_RECORDING_PROVIDERS = new Map([
     ["android", "adb-screenrecord"],
     ["ios", "simctl-recordVideo"],
@@ -115,6 +116,13 @@ type AttachParamSuccess = {
     connectionProvided: boolean;
     host: string | null;
     port: number | null;
+};
+type AppleTrustParamError = { ok: false; status: number; error: string; allowed?: string[] };
+type AppleTrustParamSuccess = {
+    ok: true;
+    action: string;
+    backend: "ios-device";
+    udid: string | null;
 };
 type ProviderCommand = {
     mode: "exec" | "detached" | "noop";
@@ -1089,10 +1097,90 @@ function parseXctraceDevices(text: string) {
             const version = matches.find((value) => value !== udid && /\d/.test(value)) || null;
             const name = line.split(" (")[0].trim();
             if (!/\b(iPhone|iPad|iPod)\b/i.test(name)) return null;
-            const connection = /\b(network|wifi|wi-fi)\b/i.test(line) ? "wifi" : "usb";
-            return { name, udid, version, connection, raw: line };
+            const markers = matches.filter((value) => value !== udid && value !== version);
+            const connection = markers.some((value) => /^(network|wifi|wi-fi)$/i.test(value.trim())) ? "wifi" : "usb";
+            const availability = markers.some((value) => /^(unavailable|not available|disconnected)$/i.test(value.trim())) ? "unavailable" : "available";
+            return { name, udid, version, connection, availability, raw: line };
         })
-        .filter(Boolean) as Array<{ name: string; udid: string; version: string | null; connection: string; raw: string }>;
+        .filter(Boolean) as Array<{ name: string; udid: string; version: string | null; connection: string; availability: string; raw: string }>;
+}
+
+function validateAppleTrustParams(params: unknown): AppleTrustParamError | AppleTrustParamSuccess {
+    if (!params || typeof params !== "object" || Array.isArray(params)) {
+        return { ok: false, status: 400, error: "invalid-apple-trust-params" };
+    }
+    const input = params as Record<string, unknown>;
+    const backend = typeof input.backend === "string" ? input.backend : "ios-device";
+    if (backend !== "ios-device") {
+        return { ok: false, status: 400, error: "invalid-apple-trust-backend", allowed: ["ios-device"] };
+    }
+    const action = typeof input.action === "string" && input.action.trim() ? input.action.trim() : "status";
+    if (!DEVICE_BROKER_APPLE_TRUST_ACTIONS.has(action)) {
+        return { ok: false, status: 400, error: "invalid-apple-trust-action", allowed: [...DEVICE_BROKER_APPLE_TRUST_ACTIONS] };
+    }
+    const udid = typeof input.udid === "string" && input.udid.trim() ? input.udid.trim() : null;
+    return { ok: true, action, backend, udid };
+}
+
+function appleTrustManualSteps() {
+    return [
+        "Connect the iPhone or iPad to the macOS host over USB, unlock it, and accept the Trust This Computer prompt.",
+        "Enable Developer Mode on the device when iOS requires it.",
+        "Open Xcode Devices and Simulators on the macOS host and enable network pairing if Wi-Fi attach is needed.",
+        "Re-run device_broker_apple with action=status, then call device_broker_attach when xctrace reports the UDID as USB or Network.",
+    ];
+}
+
+function appleTrustDiagnostic(action: string, udid: string | null, hostDevice: ReturnType<typeof parseXctraceDevices>[number] | null, inventory: ProviderCommandResult | null) {
+    const visible = Boolean(hostDevice);
+    const networkVisible = hostDevice?.connection === "wifi";
+    const unavailable = hostDevice?.availability === "unavailable";
+    const readyToAttach = visible && !unavailable;
+    const manualRequired = action !== "status" || !readyToAttach;
+    return {
+        backend: "ios-device",
+        action,
+        udid,
+        provider: "xcrun-xctrace",
+        selected: hostDevice,
+        visible,
+        networkVisible,
+        readyToAttach,
+        manualRequired,
+        trustState: visible ? unavailable ? "visible-unavailable" : "visible-to-xctrace" : "not-visible",
+        supportedActions: ["status"],
+        unsupportedActions: ["pair", "connect"],
+        attachFlow: networkVisible
+            ? "Call device_broker_attach with backend=ios-device, connection=wifi, and this UDID."
+            : readyToAttach
+                ? "Call device_broker_attach with backend=ios-device and this UDID for USB attach, or complete Xcode network pairing first for Wi-Fi attach."
+                : "Complete Apple trust, Developer Mode, and Xcode pairing on the macOS host, then re-run this status check.",
+        manualSteps: appleTrustManualSteps(),
+        safety: {
+            bypassesTrustPrompt: false,
+            powersOffDevice: false,
+            erasesDevice: false,
+            disconnectsDevice: false,
+        },
+        inventoryCommand: inventory ? {
+            provider: inventory.provider,
+            executable: inventory.executable,
+            args: inventory.args,
+            status: inventory.status,
+            stderr: inventory.stderr,
+        } : null,
+    };
+}
+
+function appleTrustParamError(parsed: AppleTrustParamError) {
+    return {
+        status: parsed.status,
+        payload: {
+            ok: false,
+            error: parsed.error,
+            ...(parsed.allowed ? { allowed: parsed.allowed } : {}),
+        },
+    };
 }
 
 function existingPhysicalDevice(ownerId: string, stateKey: string, deviceId: string, hardwareId: string, hardwareField: "serial" | "udid") {
@@ -1191,11 +1279,14 @@ function brokerAttachIos(ownerId: string, parsed: AttachParamSuccess, normalized
         timeoutMs: normalized.commandTimeoutMs,
         outputLimit: DEVICE_BROKER_COMMAND_OUTPUT_LIMIT,
     });
-    if (!commandSucceeded(inventory)) return { status: 502, payload: { ok: false, error: "xctrace-inventory-failed", command: inventory } };
+    if (!commandSucceeded(inventory)) return { status: 502, payload: { ok: false, error: "xctrace-inventory-failed", command: inventory, diagnostic: appleTrustDiagnostic("status", parsed.udid, null, inventory) } };
     const hostDevice = parseXctraceDevices(inventory.stdout || "").find((device) => device.udid === parsed.udid);
-    if (!hostDevice) return { status: 404, payload: { ok: false, error: "ios-device-not-visible", hardwareId: parsed.udid, command: inventory } };
+    if (!hostDevice) return { status: 404, payload: { ok: false, error: "ios-device-not-visible", hardwareId: parsed.udid, command: inventory, diagnostic: appleTrustDiagnostic("status", parsed.udid, null, inventory) } };
+    if (hostDevice.availability === "unavailable") {
+        return { status: 409, payload: { ok: false, error: "ios-device-not-attachable", hardwareId: parsed.udid, command: inventory, diagnostic: appleTrustDiagnostic("status", parsed.udid, hostDevice, inventory) } };
+    }
     if (parsed.connection === "wifi" && hostDevice.connection !== "wifi") {
-        return { status: 409, payload: { ok: false, error: "ios-wifi-device-not-network-visible", hardwareId: parsed.udid } };
+        return { status: 409, payload: { ok: false, error: "ios-wifi-device-not-network-visible", hardwareId: parsed.udid, diagnostic: appleTrustDiagnostic("connect", parsed.udid, hostDevice, inventory) } };
     }
     const connection = parsed.connectionProvided ? parsed.connection : hostDevice.connection;
     const lease = claimPhysicalLease(ownerId, {
@@ -1233,6 +1324,53 @@ function brokerAttachIos(ownerId: string, parsed: AttachParamSuccess, normalized
         return { status: 500, payload: { ok: false, error: "owner-state-write-failed", detail: error instanceof Error ? error.message : String(error) } };
     }
     return { status: 200, payload: { ok: true, result: { device, lease: leasePayload.result?.lease, provider: "xcrun", inventory } } };
+}
+
+function appleTrustStatus(ownerId: string, params: unknown, normalized: ReturnType<typeof normalizeBrokerOptions>) {
+    const parsed = validateAppleTrustParams(params);
+    if (!parsed.ok) return appleTrustParamError(parsed);
+    const xcrun = executableFor("xcrun", normalized);
+    const inventory = normalized.commandRunner({ mode: "exec", provider: "xcrun", executable: xcrun, args: ["xctrace", "list", "devices"] }, {
+        timeoutMs: normalized.commandTimeoutMs,
+        outputLimit: DEVICE_BROKER_COMMAND_OUTPUT_LIMIT,
+    });
+    if (!commandSucceeded(inventory)) {
+        return {
+            status: 502,
+            payload: {
+                ok: false,
+                error: inventory.error === "executable-not-found" ? "ios-wireless-missing-xcrun" : "xctrace-inventory-failed",
+                result: {
+                    ownerId,
+                    ...appleTrustDiagnostic(parsed.action, parsed.udid, null, inventory),
+                },
+            },
+        };
+    }
+    const devices = parseXctraceDevices(inventory.stdout || "");
+    const selected = parsed.udid ? devices.find((device) => device.udid === parsed.udid) || null : null;
+    const diagnostic = {
+        ownerId,
+        ...appleTrustDiagnostic(parsed.action, parsed.udid, selected, inventory),
+        inventory: {
+            devices,
+            count: devices.length,
+        },
+    };
+    if (parsed.action === "status") {
+        return { status: 200, payload: { ok: true, result: diagnostic } };
+    }
+    if (selected?.connection === "wifi" && selected.availability !== "unavailable" && parsed.action === "connect") {
+        return { status: 200, payload: { ok: true, result: { ...diagnostic, alreadyNetworkVisible: true, manualRequired: false } } };
+    }
+    return {
+        status: 409,
+        payload: {
+            ok: false,
+            error: "ios-apple-pairing-manual-required",
+            result: diagnostic,
+        },
+    };
 }
 
 function attachPhysicalDevice(ownerId: string, params: unknown, normalized: ReturnType<typeof normalizeBrokerOptions>) {
@@ -2607,6 +2745,7 @@ async function handleBrokerRpc(ownerId: string, body: unknown, normalized: Retur
     if (method === "broker.physical.attach") return attachPhysicalDevice(ownerId, rpc.params, normalized);
     if (method === "broker.physical.detach") return detachPhysicalDevice(ownerId, rpc.params);
     if (method === "broker.physical.list") return listAttachedPhysicalDevices(ownerId, rpc.params);
+    if (method === "broker.apple.trust") return appleTrustStatus(ownerId, rpc.params, normalized);
     if (method === "broker.command.plan") return lifecycleCommandPlan(ownerId, rpc.params, normalized);
     if (method === "broker.command.invoke") return lifecycleCommandInvoke(ownerId, rpc.params, normalized);
     if (method === "broker.device.tool.invoke") return invokeDeviceTool(ownerId, rpc.params);

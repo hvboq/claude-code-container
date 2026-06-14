@@ -30,6 +30,7 @@ describe("device-lab MCP foundation and definitions", () => {
         expect(names).toContain("device_broker_rpc");
         expect(names).toContain("device_broker_lease");
         expect(names).toContain("device_broker_attach");
+        expect(names).toContain("device_broker_apple");
         expect(names).toContain("device_broker_command");
         expect(names).toContain("device_broker_appium");
         expect(names).toContain("device_list");
@@ -155,6 +156,17 @@ describe("device-lab MCP foundation and definitions", () => {
             properties: expect.objectContaining({
                 action: expect.objectContaining({ enum: ["claim", "list", "release"] }),
                 backend: expect.objectContaining({ enum: ["android-device", "ios-device"] }),
+                hostCandidates: expect.objectContaining({ maxItems: 8 }),
+                timeoutMs: expect.objectContaining({ maximum: 2000 }),
+                autolaunch: expect.objectContaining({ type: "boolean" }),
+            }),
+        }));
+        const brokerAppleTool = result.tools.find((tool) => tool.name === "device_broker_apple");
+        expect(brokerAppleTool?.inputSchema).toEqual(expect.objectContaining({
+            required: [],
+            properties: expect.objectContaining({
+                action: expect.objectContaining({ enum: ["status", "pair", "connect"] }),
+                backend: expect.objectContaining({ enum: ["ios-device"] }),
                 hostCandidates: expect.objectContaining({ maxItems: 8 }),
                 timeoutMs: expect.objectContaining({ maximum: 2000 }),
                 autolaunch: expect.objectContaining({ type: "boolean" }),

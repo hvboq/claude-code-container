@@ -688,6 +688,19 @@ export async function brokerPhysical(options = {}) {
     });
 }
 
+export async function brokerApple(options = {}) {
+    const action = typeof options.action === "string" ? options.action : "status";
+    return brokerRpcRequest({
+        ...options,
+        method: "broker.apple.trust",
+        params: {
+            action,
+            backend: options.backend || "ios-device",
+            udid: options.udid,
+        },
+    });
+}
+
 export async function brokerCommand(options = {}) {
     const action = typeof options.action === "string" ? options.action : "";
     const methodByAction = {
@@ -855,6 +868,7 @@ export async function brokerStatus(options = {}) {
             "broker health probe",
             "explicit broker RPC diagnostic transport",
             "explicit broker physical lease diagnostics",
+            "explicit broker Apple trust and network-pairing diagnostics",
             "explicit broker lifecycle command dry-run diagnostics",
             "implicit broker lifecycle routing for reachable broker devices",
             "broker read-only device inventory and recording status routing",

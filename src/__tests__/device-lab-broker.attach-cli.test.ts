@@ -149,6 +149,156 @@ describe("device-lab host broker physical attach and CLI", () => {
         }
     });
 
+    it("reports Apple trust and network-pairing diagnostics through broker RPC", async () => {
+        const ownerId = "aaaabbbbccccdddd";
+        const commandRunner = vi.fn((command) => {
+            if (command.provider === "xcrun" && command.args?.join(" ") === "xctrace list devices") {
+                return { mode: "exec", provider: "xcrun", executable: command.executable, args: command.args, status: 0, stdout: "== Devices ==\nTrusted USB iPhone (17.5) (00008110-001C195E0E91801E)\nNetwork Named USB iPhone (17.5) (00008111-001C195E0E91801F)\nNetwork iPhone (17.5) (00008120-00AA00BB00CC00DD) (Network)\nUnavailable iPhone (17.5) (00008130-00AA00BB00CC00EE) (Unavailable)\n", stderr: "" };
+            }
+            return { mode: "exec", provider: command.provider, executable: command.executable, args: command.args, status: 1, stdout: "", stderr: "unexpected command" };
+        });
+        const server = createDeviceBrokerServer({
+            cwd: "/project/broker-apple-trust-test",
+            host: "127.0.0.1",
+            port: 0,
+            providerPaths: { xcrun: "/fake/xcrun" },
+            commandRunner,
+        });
+        const baseUrl = await listen(server);
+        const endpoint = `${baseUrl}/v1/owners/${ownerId}/rpc`;
+        const headers = { "content-type": "application/json", "x-ccc-device-token": deviceBrokerOwnerToken(ownerId) };
+        try {
+            const status = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ method: "broker.apple.trust", params: { action: "status", backend: "ios-device", udid: "00008120-00AA00BB00CC00DD" } }),
+            });
+            expect(status.status).toBe(200);
+            expect(await status.json()).toEqual(expect.objectContaining({
+                ok: true,
+                result: expect.objectContaining({
+                    readyToAttach: true,
+                    networkVisible: true,
+                    manualRequired: false,
+                    trustState: "visible-to-xctrace",
+                    safety: expect.objectContaining({ bypassesTrustPrompt: false, erasesDevice: false }),
+                }),
+            }));
+
+            const usbNamedNetworkConnect = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ method: "broker.apple.trust", params: { action: "connect", backend: "ios-device", udid: "00008111-001C195E0E91801F" } }),
+            });
+            expect(usbNamedNetworkConnect.status).toBe(409);
+            expect(await usbNamedNetworkConnect.json()).toEqual(expect.objectContaining({
+                ok: false,
+                error: "ios-apple-pairing-manual-required",
+                result: expect.objectContaining({
+                    networkVisible: false,
+                    selected: expect.objectContaining({ name: "Network Named USB iPhone", connection: "usb" }),
+                }),
+            }));
+
+            const pair = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ method: "broker.apple.trust", params: { action: "pair", backend: "ios-device", udid: "00008110-001C195E0E91801E" } }),
+            });
+            expect(pair.status).toBe(409);
+            expect(await pair.json()).toEqual(expect.objectContaining({
+                ok: false,
+                error: "ios-apple-pairing-manual-required",
+                result: expect.objectContaining({
+                    manualRequired: true,
+                    networkVisible: false,
+                    manualSteps: expect.arrayContaining([expect.stringContaining("Trust This Computer")]),
+                }),
+            }));
+
+            const unavailable = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ method: "broker.apple.trust", params: { action: "status", backend: "ios-device", udid: "00008130-00AA00BB00CC00EE" } }),
+            });
+            expect(unavailable.status).toBe(200);
+            expect(await unavailable.json()).toEqual(expect.objectContaining({
+                ok: true,
+                result: expect.objectContaining({
+                    readyToAttach: false,
+                    manualRequired: true,
+                    trustState: "visible-unavailable",
+                }),
+            }));
+
+            const missing = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ method: "broker.apple.trust", params: { action: "status", backend: "ios-device", udid: "MISSING-UDID" } }),
+            });
+            expect(missing.status).toBe(200);
+            expect(await missing.json()).toEqual(expect.objectContaining({
+                ok: true,
+                result: expect.objectContaining({
+                    readyToAttach: false,
+                    visible: false,
+                    trustState: "not-visible",
+                    manualRequired: true,
+                }),
+            }));
+
+            const wifiAttachForUsbNamedNetwork = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.physical.attach",
+                    params: { backend: "ios-device", deviceId: "ios-network-named-usb", name: "Network Named USB iPhone", connection: "wifi", udid: "00008111-001C195E0E91801F", host: "named-usb.local" },
+                }),
+            });
+            expect(wifiAttachForUsbNamedNetwork.status).toBe(409);
+            expect(await wifiAttachForUsbNamedNetwork.json()).toEqual(expect.objectContaining({
+                ok: false,
+                error: "ios-wifi-device-not-network-visible",
+                diagnostic: expect.objectContaining({
+                    networkVisible: false,
+                    selected: expect.objectContaining({ connection: "usb" }),
+                }),
+            }));
+        } finally {
+            await close(server);
+        }
+    });
+
+    it("reports missing xcrun for broker Apple trust diagnostics", async () => {
+        const ownerId = "ccccddddeeeeffff";
+        const commandRunner = vi.fn((command) => ({ mode: "exec", provider: command.provider, executable: command.executable, args: command.args, status: null, stdout: "", stderr: "", error: "executable-not-found" }));
+        const server = createDeviceBrokerServer({
+            cwd: "/project/broker-apple-missing-xcrun-test",
+            host: "127.0.0.1",
+            port: 0,
+            commandRunner,
+        });
+        const baseUrl = await listen(server);
+        try {
+            const response = await fetch(`${baseUrl}/v1/owners/${ownerId}/rpc`, {
+                method: "POST",
+                headers: { "content-type": "application/json", "x-ccc-device-token": deviceBrokerOwnerToken(ownerId) },
+                body: JSON.stringify({ method: "broker.apple.trust", params: { action: "status", backend: "ios-device" } }),
+            });
+            expect(response.status).toBe(502);
+            expect(await response.json()).toEqual(expect.objectContaining({
+                ok: false,
+                error: "ios-wireless-missing-xcrun",
+                result: expect.objectContaining({
+                    manualRequired: true,
+                    safety: expect.objectContaining({ bypassesTrustPrompt: false }),
+                }),
+            }));
+        } finally {
+            await close(server);
+        }
+    });
+
     it("cleans Android broker leases on adb connect failure and rejects non-network iOS Wi-Fi attach", async () => {
         const ownerId = "cccceeeeffff0000";
         const ownerRoot = join(homedir(), ".ccc/devices/owners", ownerId);

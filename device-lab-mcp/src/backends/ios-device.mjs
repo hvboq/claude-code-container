@@ -73,7 +73,8 @@ function parseXctraceDevices(text) {
             const version = matches.find((value) => value !== udid && /\d/.test(value)) || null;
             const name = line.split(" (")[0].trim();
             if (!/\b(iPhone|iPad|iPod)\b/i.test(name)) return null;
-            const connection = /\b(network|wifi|wi-fi)\b/i.test(line) ? "wifi" : "usb";
+            const markers = matches.filter((value) => value !== udid && value !== version);
+            const connection = markers.some((value) => /^(network|wifi|wi-fi)$/i.test(value.trim())) ? "wifi" : "usb";
             return { name, udid, version, connection, raw: line };
         })
         .filter(Boolean);

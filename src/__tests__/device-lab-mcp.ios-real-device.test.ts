@@ -35,6 +35,7 @@ describe("device-lab MCP iOS real-device flows with fake xctrace/Appium", () => 
         expect(inventoryPayload.discovery.available).toBe(true);
         expect(inventoryPayload.hostDevices.devices).toEqual(expect.arrayContaining([
             expect.objectContaining({ name: "Real iPhone", udid: "00008110-001C195E0E91801E", version: "17.5", connection: "usb" }),
+            expect.objectContaining({ name: "Network Named USB iPhone", udid: "00008111-001C195E0E91801F", version: "17.5", connection: "usb" }),
             expect.objectContaining({ name: "Network iPhone", udid: "00008120-00AA00BB00CC00DD", version: "17.5", connection: "wifi" }),
         ]));
         expect(inventoryPayload.hostDevices.devices.some((device) => device.name.includes("Simulator"))).toBe(false);
@@ -61,6 +62,20 @@ describe("device-lab MCP iOS real-device flows with fake xctrace/Appium", () => 
         }));
         expect(wirelessStatusPayload.supportedActions).toEqual(["status"]);
         expect(wirelessStatusPayload.unsupportedActions).toEqual(expect.arrayContaining(["pair", "connect"]));
+
+        const networkNamedUsbStatus = await client.callTool({
+            name: "device_wireless",
+            arguments: { backend: "ios-device", udid: "00008111-001C195E0E91801F" },
+        });
+        expect(networkNamedUsbStatus.isError).not.toBe(true);
+        const networkNamedUsbStatusPayload = JSON.parse(((networkNamedUsbStatus.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
+            networkVisible: boolean;
+            selected: { name: string; connection: string };
+        };
+        expect(networkNamedUsbStatusPayload).toEqual(expect.objectContaining({
+            networkVisible: false,
+            selected: expect.objectContaining({ name: "Network Named USB iPhone", connection: "usb" }),
+        }));
 
         const unsupportedIosPair = await client.callTool({
             name: "device_wireless",
@@ -101,6 +116,13 @@ describe("device-lab MCP iOS real-device flows with fake xctrace/Appium", () => 
         });
         expect(rejectWifiNotNetworkVisible.isError).toBe(true);
         expect((rejectWifiNotNetworkVisible.content as Array<{ text?: string }>)[0].text).toContain("requires the device to be paired for network use");
+
+        const rejectNetworkNamedUsbAsWifi = await client.callTool({
+            name: "device_attach",
+            arguments: { backend: "ios-device", name: "Network Named USB iPhone", udid: "00008111-001C195E0E91801F", connection: "wifi" },
+        });
+        expect(rejectNetworkNamedUsbAsWifi.isError).toBe(true);
+        expect((rejectNetworkNamedUsbAsWifi.content as Array<{ text?: string }>)[0].text).toContain("requires the device to be paired for network use");
 
         const attach = await client.callTool({
             name: "device_attach",

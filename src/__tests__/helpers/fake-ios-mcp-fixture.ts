@@ -35,6 +35,7 @@ if [ "$1" = "xctrace" ] && [ "$2" = "list" ] && [ "$3" = "devices" ]; then
   echo "Devices:"
   echo "Build Mac (15.0) (AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE)"
   echo "Real iPhone (17.5) (00008110-001C195E0E91801E)"
+  echo "Network Named USB iPhone (17.5) (00008111-001C195E0E91801F)"
   echo "Network iPhone (17.5) (00008120-00AA00BB00CC00DD) (Network)"
   echo "Other iPhone (16.7) (00008101-00DEADBEEFCAFE00)"
   echo "Simulators:"

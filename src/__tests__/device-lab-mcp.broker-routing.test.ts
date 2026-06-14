@@ -135,6 +135,69 @@ describe("device-lab MCP broker routing", () => {
         }
     });
 
+    it("routes Apple trust diagnostics through the dedicated MCP broker tool", { timeout: TIMEOUT }, async () => {
+        const commandRunner = vi.fn((command) => {
+            if (command.provider === "xcrun" && command.args?.join(" ") === "xctrace list devices") {
+                return { mode: "exec", provider: "xcrun", executable: command.executable, args: command.args, status: 0, stdout: "== Devices ==\nNetwork iPhone (17.5) (00008120-00AA00BB00CC00DD) (Network)\n", stderr: "" };
+            }
+            return { mode: "exec", provider: command.provider, executable: command.executable, args: command.args, status: 1, stdout: "", stderr: "unexpected command" };
+        });
+        const server = createDeviceBrokerServer({
+            cwd: repoRoot,
+            host: "127.0.0.1",
+            port: 0,
+            providerPaths: { xcrun: "/fake/xcrun" },
+            commandRunner,
+        });
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        const address = server.address() as AddressInfo;
+        try {
+            const result = await client.callTool({
+                name: "device_broker_apple",
+                arguments: {
+                    action: "status",
+                    backend: "ios-device",
+                    udid: "00008120-00AA00BB00CC00DD",
+                    hostCandidates: ["127.0.0.1"],
+                    port: address.port,
+                    timeoutMs: 500,
+                },
+            });
+            expect(result.isError).not.toBe(true);
+            const payload = JSON.parse(((result.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
+                ok: boolean;
+                method: string;
+                result: { readyToAttach: boolean; networkVisible: boolean; safety: { bypassesTrustPrompt: boolean } };
+            };
+            expect(payload.ok).toBe(true);
+            expect(payload.method).toBe("broker.apple.trust");
+            expect(payload.result).toEqual(expect.objectContaining({
+                readyToAttach: true,
+                networkVisible: true,
+                safety: expect.objectContaining({ bypassesTrustPrompt: false }),
+            }));
+
+            const connect = await client.callTool({
+                name: "device_broker_apple",
+                arguments: {
+                    action: "connect",
+                    backend: "ios-device",
+                    udid: "00008120-00AA00BB00CC00DD",
+                    hostCandidates: ["127.0.0.1"],
+                    port: address.port,
+                    timeoutMs: 500,
+                },
+            });
+            expect(connect.isError).not.toBe(true);
+            expect(JSON.parse(((connect.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
+                ok: true,
+                result: expect.objectContaining({ alreadyNetworkVisible: true, manualRequired: false }),
+            }));
+        } finally {
+            await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+        }
+    });
+
     it("reports broker RPC failures as structured diagnostics without starting a broker", { timeout: TIMEOUT }, async () => {
         const unavailable = await client.callTool({
             name: "device_broker_rpc",
