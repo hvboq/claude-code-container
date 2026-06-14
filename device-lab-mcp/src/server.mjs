@@ -36,7 +36,18 @@ const BROKER_MOBILE_ACTIONS = new Set([
     "mobile_rotate_left",
     "mobile_rotate_right",
     "mobile_set_orientation",
+    "mobile_open_url",
+    "mobile_install_app",
+    "mobile_launch_app",
+    "mobile_uninstall_app",
+    "mobile_stop_app",
+    "mobile_clear_app_data",
+    "mobile_set_location",
+    "mobile_set_clipboard",
+    "mobile_get_clipboard",
     "mobile_wait_for_text",
+    "mobile_wait_for_app",
+    "mobile_screenshot",
 ]);
 
 function flowStepTool(step) {
@@ -162,6 +173,28 @@ function brokerAndroidShellRequest(command, args) {
     return { method: "POST", path: "/execute/sync", body: { script: "mobile: shell", args: [{ command, args }] } };
 }
 
+function appIdForBackend(args, backend) {
+    return backend.startsWith("android") ? args?.packageName : args?.bundleId;
+}
+
+function base64Text(text) {
+    return Buffer.from(String(text), "utf8").toString("base64");
+}
+
+function decodeBase64Text(value) {
+    if (typeof value !== "string") return value;
+    const normalized = value.trim();
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(normalized) || normalized.length % 4 === 1) return value;
+    try {
+        const decoded = Buffer.from(normalized, "base64").toString("utf8");
+        const encoded = Buffer.from(decoded, "utf8").toString("base64").replace(/=+$/, "");
+        if (encoded !== normalized.replace(/=+$/, "")) return value;
+        return decoded;
+    } catch {
+        return value;
+    }
+}
+
 function androidOrientationRequests(orientation) {
     const rotations = {
         portrait: "0",
@@ -182,6 +215,7 @@ function androidOrientationRequests(orientation) {
 
 function brokerMobileRequest(name, args, backend) {
     if (name === "mobile_dump_ui") return { method: "GET", path: "/source" };
+    if (name === "mobile_screenshot") return { method: "GET", path: "/screenshot" };
     if (name === "mobile_tap") {
         const { x, y } = args;
         return { method: "POST", path: "/actions", body: brokerPointerActions("tap", [
@@ -264,6 +298,66 @@ function brokerMobileRequest(name, args, backend) {
         if (!["PORTRAIT", "LANDSCAPE"].includes(orientation)) return { error: "iOS broker mobile_set_orientation requires PORTRAIT or LANDSCAPE" };
         return { method: "POST", path: "/orientation", body: { orientation } };
     }
+    if (name === "mobile_open_url") {
+        if (!args.url) return { error: "mobile_open_url requires url" };
+        return { method: "POST", path: "/url", body: { url: String(args.url) } };
+    }
+    if (name === "mobile_install_app") {
+        if (!args.path) return { error: "mobile_install_app requires path" };
+        return { method: "POST", path: "/appium/device/install_app", body: { appPath: String(args.path) } };
+    }
+    if (name === "mobile_launch_app") {
+        if (backend.startsWith("android") && args.component && !args.packageName) {
+            return brokerAndroidShellRequest("am", ["start", "-n", String(args.component)]);
+        }
+        const appId = appIdForBackend(args, backend);
+        if (!appId) return { error: backend.startsWith("android") ? "mobile_launch_app requires packageName" : "mobile_launch_app requires bundleId" };
+        return { method: "POST", path: "/appium/device/activate_app", body: { appId: String(appId) } };
+    }
+    if (name === "mobile_uninstall_app") {
+        const appId = appIdForBackend(args, backend);
+        if (!appId) return { error: backend.startsWith("android") ? "mobile_uninstall_app requires packageName" : "mobile_uninstall_app requires bundleId" };
+        return { method: "POST", path: "/appium/device/remove_app", body: { appId: String(appId) } };
+    }
+    if (name === "mobile_stop_app") {
+        const appId = appIdForBackend(args, backend);
+        if (!appId) return { error: backend.startsWith("android") ? "mobile_stop_app requires packageName" : "mobile_stop_app requires bundleId" };
+        return { method: "POST", path: "/appium/device/terminate_app", body: { appId: String(appId) } };
+    }
+    if (name === "mobile_clear_app_data") {
+        if (!backend.startsWith("android")) return { error: "mobile_clear_app_data is only supported by Android broker routing" };
+        if (!args.packageName) return { error: "mobile_clear_app_data requires packageName" };
+        return brokerAndroidShellRequest("pm", ["clear", String(args.packageName)]);
+    }
+    if (name === "mobile_set_location") {
+        if (backend === "android-device") return { error: "Android real devices do not support mobile_set_location safely through broker routing; use an emulator or a dedicated device-farm controller." };
+        if (backend === "ios-device") return { error: "iOS real devices do not support mobile_set_location safely through broker routing; use a simulator or a dedicated device-farm controller." };
+        if (!Number.isFinite(args.latitude) || !Number.isFinite(args.longitude)) return { error: "mobile_set_location requires latitude and longitude" };
+        return {
+            method: "POST",
+            path: "/location",
+            body: {
+                location: {
+                    latitude: Number(args.latitude),
+                    longitude: Number(args.longitude),
+                    altitude: Number.isFinite(args.altitude) ? Number(args.altitude) : 0,
+                },
+            },
+        };
+    }
+    if (name === "mobile_set_clipboard") {
+        if (args.text === undefined || args.text === null) return { error: "mobile_set_clipboard requires text" };
+        return { method: "POST", path: "/appium/device/set_clipboard", body: { content: base64Text(args.text), contentType: "plaintext", label: "text" } };
+    }
+    if (name === "mobile_get_clipboard") {
+        return { method: "POST", path: "/appium/device/get_clipboard", body: { contentType: "plaintext" } };
+    }
+    if (name === "mobile_wait_for_app") {
+        const appId = appIdForBackend(args, backend);
+        if (!appId) return { error: backend.startsWith("android") ? "mobile_wait_for_app requires packageName" : "mobile_wait_for_app requires bundleId" };
+        if (backend.startsWith("ios")) return { method: "POST", path: "/execute/sync", body: { script: "mobile: activeAppInfo", args: [] } };
+        return { method: "POST", path: "/appium/device/app_state", body: { appId: String(appId) } };
+    }
     return { error: `broker mobile route does not support ${name}` };
 }
 
@@ -277,6 +371,8 @@ function brokerMobilePayload(name, backend, requestResult, extra = {}) {
         ...extra,
     };
     if (name === "mobile_dump_ui") return { ...base, source: value };
+    if (name === "mobile_get_clipboard") return { ...base, text: decodeBase64Text(value) };
+    if (name === "mobile_wait_for_app") return { ...base, appState: value };
     return base;
 }
 
@@ -358,6 +454,35 @@ async function handleBrokerMobileTool(name, args) {
         return jsonResult({ found: false, text, source: lastSource, timeoutMs, provider: "broker-appium", backend: resolvedBackend });
     }
 
+    if (name === "mobile_wait_for_app") {
+        const timeoutMs = Math.max(0, Number(args?.timeoutMs ?? 10000));
+        const intervalMs = Math.max(50, Number(args?.intervalMs ?? 500));
+        const deadline = Date.now() + timeoutMs;
+        let lastState = null;
+        const expectedAppId = appIdForBackend(args, resolvedBackend);
+        while (Date.now() <= deadline) {
+            const request = await brokerAppium({
+                ...brokerMobileOptions(args),
+                action: "request",
+                backend: resolvedBackend,
+                deviceId,
+                method: mapped.method,
+                path: mapped.path,
+                body: mapped.body,
+            });
+            if (!request.ok) return jsonResult({ ...request, routedBy: "mobile-broker-appium" });
+            lastState = request.result?.response?.body?.value ?? request.result?.response?.body ?? null;
+            if (resolvedBackend.startsWith("ios")) {
+                const activeBundleId = lastState?.bundleId ?? lastState?.bundleID ?? null;
+                if (activeBundleId === expectedAppId) return jsonResult({ found: true, bundleId: expectedAppId, activeApp: lastState, provider: "broker-appium", backend: resolvedBackend, broker: request });
+            } else if (Number(lastState) >= 3) {
+                return jsonResult({ found: true, packageName: expectedAppId, appState: lastState, provider: "broker-appium", backend: resolvedBackend, broker: request });
+            }
+            await new Promise((resolve) => setTimeout(resolve, intervalMs));
+        }
+        return jsonResult({ found: false, appState: lastState, timeoutMs, provider: "broker-appium", backend: resolvedBackend });
+    }
+
     const requests = mapped.requests || [mapped];
     let request = null;
     for (const item of requests) {
@@ -373,6 +498,11 @@ async function handleBrokerMobileTool(name, args) {
         if (!request.ok) return jsonResult({ ...request, routedBy: "mobile-broker-appium" });
     }
     if (!request.ok) return jsonResult({ ...request, routedBy: "mobile-broker-appium" });
+    if (name === "mobile_screenshot") {
+        const value = request?.result?.response?.body?.value ?? request?.result?.response?.body?.screenshot;
+        if (!value) return textResult(false, "Appium did not return screenshot data");
+        return { content: [{ type: "image", data: String(value), mimeType: "image/png" }] };
+    }
     return jsonResult(brokerMobilePayload(name, resolvedBackend, request, { requests: requests.length }));
 }
 

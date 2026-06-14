@@ -191,15 +191,23 @@ WebDriver session, and `request` proxies bounded session-relative WebDriver
 requests. High-level broker-routed mobile tools now opt into this path when
 called with `broker`, `viaBroker`, or `autolaunch`: `mobile_session_status`,
 `mobile_dump_ui`, touch gestures, text/key input, home/back/forward/recents,
-power, lock/unlock, rotate/orientation, and `mobile_wait_for_text` ensure a
-broker-owned Appium session and then proxy bounded session-relative WebDriver
-requests. Android broker keycode controls use Appium `press_keycode`; Android
-reverse orientations use bounded Appium `mobile: shell` requests for the same
-rotation settings that direct ADB paths mutate. The host broker starts Android
-Appium with `--allow-insecure adb_shell` for those owner-scoped Android servers;
-iOS Appium startup does not receive that flag. Direct-provider mobile paths
-still start Appium from the in-container MCP process as a compatibility bridge
-for fake-provider tests and explicitly reachable transports.
+power, lock/unlock, rotate/orientation, screenshots, URLs, app
+install/launch/stop/uninstall, Android app-data clearing, location, clipboard,
+`mobile_wait_for_text`, and `mobile_wait_for_app` ensure a broker-owned Appium
+session and then proxy bounded session-relative WebDriver requests. Android
+broker keycode controls use Appium `press_keycode`; Android reverse
+orientations and app-data clearing use bounded Appium `mobile: shell` requests
+for the same settings or `pm clear` operations that direct ADB paths mutate. The
+host broker starts Android Appium with `--allow-insecure adb_shell` for those
+owner-scoped Android servers; iOS Appium startup does not receive that flag.
+Broker-routed app installation passes the app path to the host-owned Appium
+server, so the path must be visible to that host process. Physical Android and
+iOS devices keep the direct-provider safety rule for location mutation and
+reject broker-routed `mobile_set_location`; iOS `mobile_wait_for_app` checks
+`mobile: activeAppInfo` rather than only installed/running state.
+Direct-provider mobile paths still start Appium from the in-container MCP
+process as a compatibility bridge for fake-provider tests and explicitly
+reachable transports.
 
 ## Per-container isolation
 
@@ -628,10 +636,13 @@ Appium Android layer status:
 - Broker-routed mobile tools share the host-broker Appium session/request path
   used by iOS and physical devices when invoked with `broker`, `viaBroker`, or
   `autolaunch`; the container remains the MCP router, not the Appium process
-  owner.
+  owner. This route covers UI inspection, gestures, device controls,
+  screenshots, URL navigation, app lifecycle, location, clipboard, and app/text
+  waits through Appium endpoints where available.
 - Android broker-routed key and hardware controls use `press_keycode`, and
-  reverse orientation routes through Appium `mobile: shell` so the tool schema
-  and runtime behavior remain aligned with direct Android paths.
+  reverse orientation plus app-data clearing route through Appium
+  `mobile: shell` so the tool schema and runtime behavior remain aligned with
+  direct Android paths.
 - Appium server/session startup remains lazy. Discovery, device listing, and
   session status report metadata and missing prerequisites without starting
   Appium.
@@ -640,10 +651,11 @@ Appium Android layer status:
 - Host-backed Android emulator and physical-device Appium server/session
   metadata can now be started, stopped, recorded, listed, inspected, cleared,
   created, deleted, and accessed through bounded broker WebDriver requests. The
-  existing high-level Android mobile handlers can opt into this broker path via
-  `broker`, `viaBroker`, or `autolaunch`; the container-local Appium dependency
-  remains an explicit fallback when the device transport is reachable from the
-  container.
+  existing high-level Android mobile handlers for UI, gestures, navigation,
+  screenshots, app lifecycle, URLs, location, clipboard, and waits can opt into
+  this broker path via `broker`, `viaBroker`, or `autolaunch`; the
+  container-local Appium dependency remains an explicit fallback when the device
+  transport is reachable from the container.
 
 AVD provisioning hardening status:
 
@@ -792,9 +804,10 @@ iOS Appium/XCUITest foundation status:
   started, stopped, recorded, listed, inspected, cleared, created, deleted, and
   accessed through bounded broker WebDriver requests because Xcode, Simulator,
   WebDriverAgent, and device trust state are host resources. Existing
-  high-level iOS mobile handlers can opt into this broker path via `broker`,
-  `viaBroker`, or `autolaunch`; container-local Appium remains a compatibility
-  bridge for tests and explicitly reachable transports.
+  high-level iOS mobile handlers for UI, gestures, navigation, screenshots, app
+  lifecycle, URLs, location, clipboard, and waits can opt into this broker path
+  via `broker`, `viaBroker`, or `autolaunch`; container-local Appium remains a
+  compatibility bridge for tests and explicitly reachable transports.
 
 Physical iOS device attachment status:
 

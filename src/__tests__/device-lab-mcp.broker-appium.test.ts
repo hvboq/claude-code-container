@@ -28,8 +28,23 @@ async function createFakeAppiumServer(sessionId = "MCP-BROKER-SESSION-1") {
             if (req.method === "POST" && req.url === `/session/${sessionId}/keys`) return res.end(JSON.stringify({ value: null }));
             if (req.method === "POST" && req.url === `/session/${sessionId}/back`) return res.end(JSON.stringify({ value: null }));
             if (req.method === "POST" && req.url === `/session/${sessionId}/orientation`) return res.end(JSON.stringify({ value: null }));
-            if (req.method === "POST" && req.url === `/session/${sessionId}/execute/sync`) return res.end(JSON.stringify({ value: null }));
+            if (req.method === "POST" && req.url === `/session/${sessionId}/execute/sync`) {
+                if (body && typeof body === "object" && (body as { script?: string }).script === "mobile: activeAppInfo") {
+                    return res.end(JSON.stringify({ value: { bundleId: "com.example.Test", name: "Test" } }));
+                }
+                return res.end(JSON.stringify({ value: null }));
+            }
             if (req.method === "POST" && req.url === `/session/${sessionId}/appium/device/press_keycode`) return res.end(JSON.stringify({ value: null }));
+            if (req.method === "GET" && req.url === `/session/${sessionId}/screenshot`) return res.end(JSON.stringify({ value: "iVBORw0KGgo=" }));
+            if (req.method === "POST" && req.url === `/session/${sessionId}/url`) return res.end(JSON.stringify({ value: null }));
+            if (req.method === "POST" && req.url === `/session/${sessionId}/appium/device/install_app`) return res.end(JSON.stringify({ value: null }));
+            if (req.method === "POST" && req.url === `/session/${sessionId}/appium/device/activate_app`) return res.end(JSON.stringify({ value: null }));
+            if (req.method === "POST" && req.url === `/session/${sessionId}/appium/device/remove_app`) return res.end(JSON.stringify({ value: null }));
+            if (req.method === "POST" && req.url === `/session/${sessionId}/appium/device/terminate_app`) return res.end(JSON.stringify({ value: null }));
+            if (req.method === "POST" && req.url === `/session/${sessionId}/appium/device/app_state`) return res.end(JSON.stringify({ value: 4 }));
+            if (req.method === "POST" && req.url === `/session/${sessionId}/location`) return res.end(JSON.stringify({ value: null }));
+            if (req.method === "POST" && req.url === `/session/${sessionId}/appium/device/set_clipboard`) return res.end(JSON.stringify({ value: null }));
+            if (req.method === "POST" && req.url === `/session/${sessionId}/appium/device/get_clipboard`) return res.end(JSON.stringify({ value: Buffer.from("hello broker", "utf8").toString("base64") }));
             if (req.method === "DELETE" && req.url === `/session/${sessionId}`) return res.end(JSON.stringify({ value: null }));
             res.end(JSON.stringify({ value: null }));
         });
@@ -462,6 +477,124 @@ describe("device-lab MCP broker Appium routing", () => {
         }
     });
 
+    it("routes iOS broker mobile app, screenshot, location, and clipboard actions through Appium", { timeout: TIMEOUT }, async () => {
+        const server = createDeviceBrokerServer({
+            cwd: repoRoot,
+            host: "127.0.0.1",
+            port: 0,
+            startedAt: "2026-01-01T00:00:00.000Z",
+            providerPaths: { appium: "/fake/appium" },
+            commandRunner: vi.fn((command) => ({
+                mode: command.mode,
+                provider: command.provider,
+                executable: command.executable,
+                args: command.args,
+                status: 0,
+                pid: 56791,
+                stdout: "",
+                stderr: "",
+            })),
+        });
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        const address = server.address() as AddressInfo;
+        const fakeAppium = await createFakeAppiumServer("MCP-IOS-APP-ACTIONS-SESSION-1");
+        try {
+            const echo = await client.callTool({
+                name: "device_broker_rpc",
+                arguments: {
+                    method: "broker.echo",
+                    params: { ownerProbe: true },
+                    hostCandidates: ["127.0.0.1"],
+                    port: address.port,
+                    timeoutMs: 500,
+                },
+            });
+            const echoPayload = JSON.parse(((echo.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
+                ok: boolean;
+                ownerId: string;
+            };
+            expect(echoPayload.ok).toBe(true);
+            writeBrokerDevices(echoPayload.ownerId, "ios", [
+                { id: "ios-sim-broker-apps", status: "booted", backend: "ios-simulator", udid: "SIM-UDID-1", simulatorName: "iPhone 15", appium: null },
+            ]);
+
+            const baseArgs = {
+                deviceId: "ios-sim-broker-apps",
+                viaBroker: true,
+                backend: "ios-simulator",
+                appiumPort: fakeAppium.port,
+                hostCandidates: ["127.0.0.1"],
+                port: address.port,
+                timeoutMs: 500,
+            };
+            const screenshot = await client.callTool({ name: "mobile_screenshot", arguments: baseArgs });
+            expect(screenshot.isError).not.toBe(true);
+            expect(screenshot.content).toEqual([{ type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" }]);
+
+            for (const [name, args] of [
+                ["mobile_open_url", { url: "https://example.test" }],
+                ["mobile_install_app", { path: "/host/apps/Test.app" }],
+                ["mobile_launch_app", { bundleId: "com.example.Test" }],
+                ["mobile_stop_app", { bundleId: "com.example.Test" }],
+                ["mobile_uninstall_app", { bundleId: "com.example.Test" }],
+                ["mobile_set_location", { latitude: 37.5, longitude: 127.0, altitude: 42 }],
+                ["mobile_set_clipboard", { text: "hello broker" }],
+            ] as const) {
+                const result = await client.callTool({ name, arguments: { ...baseArgs, ...args } });
+                expect(result.isError).not.toBe(true);
+                expect(JSON.parse(((result.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
+                    provider: "broker-appium",
+                    backend: "ios-simulator",
+                    requests: 1,
+                }));
+            }
+
+            const clipboard = await client.callTool({ name: "mobile_get_clipboard", arguments: baseArgs });
+            expect(JSON.parse(((clipboard.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
+                provider: "broker-appium",
+                backend: "ios-simulator",
+                text: "hello broker",
+            }));
+            const waitForApp = await client.callTool({ name: "mobile_wait_for_app", arguments: { ...baseArgs, bundleId: "com.example.Test", intervalMs: 50 } });
+            expect(JSON.parse(((waitForApp.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
+                found: true,
+                provider: "broker-appium",
+                backend: "ios-simulator",
+                bundleId: "com.example.Test",
+                activeApp: expect.objectContaining({ bundleId: "com.example.Test" }),
+            }));
+
+            expect(fakeAppium.requests.map((entry) => `${entry.method} ${entry.url}`)).toEqual(expect.arrayContaining([
+                "GET /session/MCP-IOS-APP-ACTIONS-SESSION-1/screenshot",
+                "POST /session/MCP-IOS-APP-ACTIONS-SESSION-1/url",
+                "POST /session/MCP-IOS-APP-ACTIONS-SESSION-1/appium/device/install_app",
+                "POST /session/MCP-IOS-APP-ACTIONS-SESSION-1/appium/device/activate_app",
+                "POST /session/MCP-IOS-APP-ACTIONS-SESSION-1/appium/device/terminate_app",
+                "POST /session/MCP-IOS-APP-ACTIONS-SESSION-1/appium/device/remove_app",
+                "POST /session/MCP-IOS-APP-ACTIONS-SESSION-1/location",
+                "POST /session/MCP-IOS-APP-ACTIONS-SESSION-1/appium/device/set_clipboard",
+                "POST /session/MCP-IOS-APP-ACTIONS-SESSION-1/appium/device/get_clipboard",
+                "POST /session/MCP-IOS-APP-ACTIONS-SESSION-1/execute/sync",
+            ]));
+            expect(fakeAppium.requests.find((entry) => entry.url === "/session/MCP-IOS-APP-ACTIONS-SESSION-1/url")?.body).toEqual({ url: "https://example.test" });
+            expect(fakeAppium.requests.find((entry) => entry.url === "/session/MCP-IOS-APP-ACTIONS-SESSION-1/appium/device/install_app")?.body).toEqual({ appPath: "/host/apps/Test.app" });
+            expect(fakeAppium.requests.find((entry) => entry.url === "/session/MCP-IOS-APP-ACTIONS-SESSION-1/appium/device/activate_app")?.body).toEqual({ appId: "com.example.Test" });
+            expect(fakeAppium.requests.find((entry) => entry.url === "/session/MCP-IOS-APP-ACTIONS-SESSION-1/location")?.body).toEqual({ location: { latitude: 37.5, longitude: 127, altitude: 42 } });
+            expect(fakeAppium.requests.find((entry) => entry.url === "/session/MCP-IOS-APP-ACTIONS-SESSION-1/appium/device/set_clipboard")?.body).toEqual({
+                content: Buffer.from("hello broker", "utf8").toString("base64"),
+                contentType: "plaintext",
+                label: "text",
+            });
+            expect(fakeAppium.requests.find((entry) => entry.url === "/session/MCP-IOS-APP-ACTIONS-SESSION-1/execute/sync")?.body).toEqual({
+                script: "mobile: activeAppInfo",
+                args: [],
+            });
+        } finally {
+            await fakeAppium.close();
+            await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+        }
+    });
+
     it("routes Android broker mobile key and device controls through Appium keycode and shell requests", { timeout: TIMEOUT }, async () => {
         const server = createDeviceBrokerServer({
             cwd: repoRoot,
@@ -569,6 +702,134 @@ describe("device-lab MCP broker Appium routing", () => {
         }
     });
 
+    it("routes Android broker mobile app, screenshot, location, and clipboard actions through Appium", { timeout: TIMEOUT }, async () => {
+        const server = createDeviceBrokerServer({
+            cwd: repoRoot,
+            host: "127.0.0.1",
+            port: 0,
+            startedAt: "2026-01-01T00:00:00.000Z",
+            providerPaths: { appium: "/fake/appium" },
+            commandRunner: vi.fn((command) => ({
+                mode: command.mode,
+                provider: command.provider,
+                executable: command.executable,
+                args: command.args,
+                status: 0,
+                pid: 67891,
+                stdout: "",
+                stderr: "",
+            })),
+        });
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        const address = server.address() as AddressInfo;
+        const fakeAppium = await createFakeAppiumServer("MCP-ANDROID-APP-ACTIONS-SESSION-1");
+        try {
+            const echo = await client.callTool({
+                name: "device_broker_rpc",
+                arguments: {
+                    method: "broker.echo",
+                    params: { ownerProbe: true },
+                    hostCandidates: ["127.0.0.1"],
+                    port: address.port,
+                    timeoutMs: 500,
+                },
+            });
+            const echoPayload = JSON.parse(((echo.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
+                ok: boolean;
+                ownerId: string;
+            };
+            expect(echoPayload.ok).toBe(true);
+            writeBrokerDevices(echoPayload.ownerId, "android", [
+                { id: "android-broker-apps", name: "Broker Pixel Apps", status: "running", backend: "android-emulator", serial: "emulator-5556", appium: null },
+            ]);
+
+            const baseArgs = {
+                deviceId: "android-broker-apps",
+                broker: true,
+                backend: "android-emulator",
+                appiumPort: fakeAppium.port,
+                hostCandidates: ["127.0.0.1"],
+                port: address.port,
+                timeoutMs: 500,
+            };
+            const screenshot = await client.callTool({ name: "mobile_screenshot", arguments: baseArgs });
+            expect(screenshot.isError).not.toBe(true);
+            expect(screenshot.content).toEqual([{ type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" }]);
+
+            for (const [name, args] of [
+                ["mobile_open_url", { url: "https://android.example.test" }],
+                ["mobile_install_app", { path: "/host/apps/test.apk" }],
+                ["mobile_launch_app", { packageName: "com.example.android" }],
+                ["mobile_launch_app", { component: "com.example.android/.MainActivity" }],
+                ["mobile_stop_app", { packageName: "com.example.android" }],
+                ["mobile_uninstall_app", { packageName: "com.example.android" }],
+                ["mobile_clear_app_data", { packageName: "com.example.android" }],
+                ["mobile_set_location", { latitude: 35.1, longitude: 129.2 }],
+                ["mobile_set_clipboard", { text: "hello broker" }],
+            ] as const) {
+                const result = await client.callTool({ name, arguments: { ...baseArgs, ...args } });
+                expect(result.isError).not.toBe(true);
+                expect(JSON.parse(((result.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
+                    provider: "broker-appium",
+                    backend: "android-emulator",
+                    requests: 1,
+                }));
+            }
+
+            const clipboard = await client.callTool({ name: "mobile_get_clipboard", arguments: baseArgs });
+            expect(JSON.parse(((clipboard.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
+                provider: "broker-appium",
+                backend: "android-emulator",
+                text: "hello broker",
+            }));
+            const waitForApp = await client.callTool({ name: "mobile_wait_for_app", arguments: { ...baseArgs, packageName: "com.example.android", intervalMs: 50 } });
+            expect(JSON.parse(((waitForApp.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
+                found: true,
+                provider: "broker-appium",
+                backend: "android-emulator",
+                appState: 4,
+            }));
+
+            expect(fakeAppium.requests.map((entry) => `${entry.method} ${entry.url}`)).toEqual(expect.arrayContaining([
+                "GET /session/MCP-ANDROID-APP-ACTIONS-SESSION-1/screenshot",
+                "POST /session/MCP-ANDROID-APP-ACTIONS-SESSION-1/url",
+                "POST /session/MCP-ANDROID-APP-ACTIONS-SESSION-1/appium/device/install_app",
+                "POST /session/MCP-ANDROID-APP-ACTIONS-SESSION-1/appium/device/activate_app",
+                "POST /session/MCP-ANDROID-APP-ACTIONS-SESSION-1/appium/device/terminate_app",
+                "POST /session/MCP-ANDROID-APP-ACTIONS-SESSION-1/appium/device/remove_app",
+                "POST /session/MCP-ANDROID-APP-ACTIONS-SESSION-1/execute/sync",
+                "POST /session/MCP-ANDROID-APP-ACTIONS-SESSION-1/location",
+                "POST /session/MCP-ANDROID-APP-ACTIONS-SESSION-1/appium/device/set_clipboard",
+                "POST /session/MCP-ANDROID-APP-ACTIONS-SESSION-1/appium/device/get_clipboard",
+                "POST /session/MCP-ANDROID-APP-ACTIONS-SESSION-1/appium/device/app_state",
+            ]));
+            expect(fakeAppium.requests.find((entry) => entry.url === "/session/MCP-ANDROID-APP-ACTIONS-SESSION-1/appium/device/activate_app")?.body).toEqual({ appId: "com.example.android" });
+            expect(fakeAppium.requests.filter((entry) => entry.url === "/session/MCP-ANDROID-APP-ACTIONS-SESSION-1/execute/sync")).toEqual(expect.arrayContaining([
+                expect.objectContaining({
+                    body: {
+                        script: "mobile: shell",
+                        args: [{ command: "am", args: ["start", "-n", "com.example.android/.MainActivity"] }],
+                    },
+                }),
+                expect.objectContaining({
+                    body: {
+                        script: "mobile: shell",
+                        args: [{ command: "pm", args: ["clear", "com.example.android"] }],
+                    },
+                }),
+            ]));
+            expect(fakeAppium.requests.find((entry) => entry.url === "/session/MCP-ANDROID-APP-ACTIONS-SESSION-1/execute/sync" && JSON.stringify(entry.body).includes("\"pm\""))?.body).toEqual({
+                script: "mobile: shell",
+                args: [{ command: "pm", args: ["clear", "com.example.android"] }],
+            });
+            expect(fakeAppium.requests.find((entry) => entry.url === "/session/MCP-ANDROID-APP-ACTIONS-SESSION-1/location")?.body).toEqual({ location: { latitude: 35.1, longitude: 129.2, altitude: 0 } });
+            expect(fakeAppium.requests.find((entry) => entry.url === "/session/MCP-ANDROID-APP-ACTIONS-SESSION-1/appium/device/app_state")?.body).toEqual({ appId: "com.example.android" });
+        } finally {
+            await fakeAppium.close();
+            await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+        }
+    });
+
     it("rejects unsupported broker mobile controls before starting a broker Appium session", { timeout: TIMEOUT }, async () => {
         const result = await client.callTool({
             name: "mobile_power",
@@ -583,6 +844,67 @@ describe("device-lab MCP broker Appium routing", () => {
         });
         expect(result.isError).toBe(true);
         expect((result.content as Array<{ text?: string }>)[0].text).toContain("mobile_power is only supported by Android broker routing");
+
+        const clearData = await client.callTool({
+            name: "mobile_clear_app_data",
+            arguments: {
+                deviceId: "iphone-broker-mobile",
+                viaBroker: true,
+                backend: "ios-device",
+                bundleId: "com.example.Test",
+                hostCandidates: ["127.0.0.1"],
+                port: 9,
+                timeoutMs: 50,
+            },
+        });
+        expect(clearData.isError).toBe(true);
+        expect((clearData.content as Array<{ text?: string }>)[0].text).toContain("mobile_clear_app_data is only supported by Android broker routing");
+
+        const missingAppId = await client.callTool({
+            name: "mobile_wait_for_app",
+            arguments: {
+                deviceId: "iphone-broker-mobile",
+                viaBroker: true,
+                backend: "ios-device",
+                hostCandidates: ["127.0.0.1"],
+                port: 9,
+                timeoutMs: 50,
+            },
+        });
+        expect(missingAppId.isError).toBe(true);
+        expect((missingAppId.content as Array<{ text?: string }>)[0].text).toContain("mobile_wait_for_app requires bundleId");
+
+        const unsafePhysicalLocation = await client.callTool({
+            name: "mobile_set_location",
+            arguments: {
+                deviceId: "android-real-owned",
+                viaBroker: true,
+                backend: "android-device",
+                latitude: 1,
+                longitude: 2,
+                hostCandidates: ["127.0.0.1"],
+                port: 9,
+                timeoutMs: 50,
+            },
+        });
+        expect(unsafePhysicalLocation.isError).toBe(true);
+        expect((unsafePhysicalLocation.content as Array<{ text?: string }>)[0].text).toContain("Android real devices do not support mobile_set_location safely through broker routing");
+
+        const unsafeIosPhysicalLocation = await client.callTool({
+            name: "mobile_set_location",
+            arguments: {
+                deviceId: "iphone-broker-mobile",
+                viaBroker: true,
+                backend: "ios-device",
+                latitude: 1,
+                longitude: 2,
+                hostCandidates: ["127.0.0.1"],
+                port: 9,
+                timeoutMs: 50,
+            },
+        });
+        expect(unsafeIosPhysicalLocation.isError).toBe(true);
+        expect((unsafeIosPhysicalLocation.content as Array<{ text?: string }>)[0].text).toContain("iOS real devices do not support mobile_set_location safely through broker routing");
     });
 
     it("fails high-level broker mobile actions before contacting the broker when the owner device is unknown", { timeout: TIMEOUT }, async () => {

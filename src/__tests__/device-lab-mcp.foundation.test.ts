@@ -218,6 +218,17 @@ describe("device-lab MCP foundation and definitions", () => {
                 }),
             }));
         }
+        for (const name of ["mobile_screenshot", "mobile_open_url", "mobile_install_app", "mobile_launch_app", "mobile_uninstall_app", "mobile_stop_app", "mobile_clear_app_data", "mobile_set_location", "mobile_set_clipboard", "mobile_get_clipboard", "mobile_wait_for_app"]) {
+            const mobileAppTool = result.tools.find((tool) => tool.name === name);
+            expect(mobileAppTool?.inputSchema).toEqual(expect.objectContaining({
+                required: expect.arrayContaining(["deviceId"]),
+                properties: expect.objectContaining({
+                    viaBroker: expect.objectContaining({ type: "boolean" }),
+                    backend: expect.objectContaining({ enum: ["android-emulator", "android-device", "ios-simulator", "ios-device"] }),
+                    appiumPort: expect.objectContaining({ maximum: 65535 }),
+                }),
+            }));
+        }
         const lifecycleTool = result.tools.find((tool) => tool.name === "device_start");
         expect(lifecycleTool?.inputSchema).toEqual(expect.objectContaining({
             required: ["deviceId"],
