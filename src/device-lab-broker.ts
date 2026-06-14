@@ -353,6 +353,7 @@ export function deviceBrokerStatus(options: DeviceBrokerOptions = {}) {
             "http-physical-attach-api",
             "http-lifecycle-command-plan",
             "http-readonly-device-tool-routing",
+            "http-recording-device-tool-routing",
             "http-appium-process-api",
             "http-appium-webdriver-session-api",
             "bounded-appium-webdriver-request-proxy",
@@ -366,9 +367,7 @@ export function deviceBrokerStatus(options: DeviceBrokerOptions = {}) {
             "host-service-manager-diagnostics",
             "host-service-manager-explicit-actions",
         ],
-        deferred: [
-            "mutating-non-lifecycle-device-tool-routing",
-        ],
+        deferred: [],
     };
 }
 

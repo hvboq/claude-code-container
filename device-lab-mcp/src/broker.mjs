@@ -942,6 +942,7 @@ export async function brokerStatus(options = {}) {
             "explicit broker lifecycle command dry-run diagnostics",
             "implicit broker lifecycle routing for reachable broker devices",
             "broker read-only device inventory and recording status routing",
+            "explicit broker recording start/stop routing",
             "host broker service manager diagnostics and explicit actions",
             "explicit broker Appium process/session/request routing",
             "opt-in high-level mobile broker Appium routing",
@@ -950,9 +951,7 @@ export async function brokerStatus(options = {}) {
             "broker runtime pid metadata",
             "secret-backed broker owner token auth",
         ],
-        deferred: [
-            "mutating non-lifecycle direct-provider broker routes",
-        ],
+        deferred: [],
         note: "Device backends remain lazy. Broker autolaunch starts only the broker process and does not start emulators, simulators, sandboxes, VMs, Appium, or provider tools.",
     };
 }

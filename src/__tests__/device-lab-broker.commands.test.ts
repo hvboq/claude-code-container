@@ -393,6 +393,9 @@ describe("device-lab host broker lifecycle commands", () => {
 
     it("keeps recording state active when a default-runner recorder does not exit on stop", async () => {
         const ownerId = "ffffeeeeaaaabbbb";
+        const fakeAdb = join(process.env.HOME || tmpdir(), "fake-adb");
+        writeFileSync(fakeAdb, "#!/bin/sh\nexit 0\n");
+        chmodSync(fakeAdb, 0o755);
         const stubborn = spawn(process.execPath, ["-e", "process.on('SIGINT',()=>{}); setInterval(()=>{}, 1000);"], {
             detached: true,
             stdio: "ignore",
@@ -402,7 +405,7 @@ describe("device-lab host broker lifecycle commands", () => {
             cwd: "/project/broker-recording-stubborn-stop-test",
             host: "127.0.0.1",
             port: 0,
-            providerPaths: { adb: process.execPath },
+            providerPaths: { adb: fakeAdb },
         });
         const baseUrl = await listen(server);
         const endpoint = ownerRpcEndpoint(baseUrl, ownerId);

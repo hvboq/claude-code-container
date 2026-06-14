@@ -412,11 +412,12 @@ describe("device-lab MCP foundation and definitions", () => {
         expect(payload.implemented).toContain("secret-backed broker owner token auth");
         expect(payload.implemented).toContain("implicit broker lifecycle routing for reachable broker devices");
         expect(payload.implemented).toContain("broker read-only device inventory and recording status routing");
+        expect(payload.implemented).toContain("explicit broker recording start/stop routing");
         expect(payload.implemented).toContain("explicit broker Appium process/session/request routing");
         expect(payload.implemented).toContain("opt-in high-level mobile broker Appium routing");
         expect(payload.deferred).not.toContain("host broker daemon launcher");
         expect(payload.deferred).not.toContain("strong broker authentication token handshake");
-        expect(payload.deferred).toContain("mutating non-lifecycle direct-provider broker routes");
+        expect(payload.deferred).not.toContain("mutating non-lifecycle direct-provider broker routes");
         expect(payload.deferred).not.toContain("full direct-provider routing parity through broker");
     });
 
