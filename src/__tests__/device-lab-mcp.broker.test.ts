@@ -297,6 +297,50 @@ describe("device-lab MCP", () => {
         expect(brokerLog).toContain(`cleanup-owner ${launchedPayload.launch.runtime.ownerId}`);
     });
 
+    it("reports owner cleanup timeout during broker shutdown while still stopping the MCP-owned broker", { timeout: TIMEOUT }, async () => {
+        const port = await freePort();
+        const logPath = join(homeDir, "fake-ccc-broker-cleanup-timeout.log");
+        installFakeCccBroker(pathDir, logPath, { cleanupMode: "hang" });
+        const launched = await client.callTool({
+            name: "device_broker_rpc",
+            arguments: {
+                method: "broker.echo",
+                autolaunch: true,
+                hostCandidates: ["127.0.0.1"],
+                port,
+                timeoutMs: 300,
+                launchTimeoutMs: 3000,
+            },
+        });
+        const launchedPayload = JSON.parse(((launched.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
+            ok: boolean;
+            launch: { runtime: { pid: number; ownerId: string } };
+        };
+        expect(launchedPayload.ok).toBe(true);
+        const status = await client.callTool({
+            name: "device_broker_status",
+            arguments: { probe: true, hostCandidates: ["127.0.0.1"], port, timeoutMs: 300 },
+        });
+        const statusPayload = JSON.parse(((status.content as Array<{ text?: string }>)[0].text ?? "{}")) as { state: { runtimeFile: string } };
+
+        const shutdown = await client.callTool({ name: "device_broker_shutdown", arguments: { cleanupTimeoutMs: 200 } });
+        expect(JSON.parse(((shutdown.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
+            ok: false,
+            error: "broker-owner-cleanup-failed",
+            stopped: true,
+            cleanup: expect.objectContaining({
+                ok: false,
+                method: "broker.cleanup.owner",
+                error: "broker-rpc-unavailable",
+                attempts: [expect.objectContaining({ error: "timeout" })],
+            }),
+        }));
+        expect(existsSync(statusPayload.state.runtimeFile)).toBe(false);
+        expect(await waitForHealthUnavailable(port)).toBe(true);
+        const brokerLog = readFileSync(logPath, "utf8");
+        expect(brokerLog).toContain(`cleanup-owner ${launchedPayload.launch.runtime.ownerId}`);
+    });
+
     it("cleans an MCP-owned broker child on MCP process SIGTERM", { timeout: TIMEOUT }, async () => {
         const signalHome = mkdtempSync(join(tmpdir(), "ccc-device-lab-signal-"));
         const signalBin = join(signalHome, "bin");

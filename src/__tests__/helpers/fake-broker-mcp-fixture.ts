@@ -34,9 +34,10 @@ export async function waitForHealthUnavailable(port: number, timeoutMs = 3000) {
     return false;
 }
 
-export function installFakeCccBroker(pathDir: string, logPath: string, options: { cleanupOk?: boolean } = {}) {
+export function installFakeCccBroker(pathDir: string, logPath: string, options: { cleanupOk?: boolean; cleanupMode?: "ok" | "fail" | "hang" } = {}) {
     const fakeCcc = join(pathDir, "ccc");
-    const cleanupOk = options.cleanupOk !== false;
+    const cleanupMode = options.cleanupMode || (options.cleanupOk === false ? "fail" : "ok");
+    const cleanupOk = cleanupMode === "ok";
     writeFileSync(fakeCcc, `#!${process.execPath}
 const http = require("http");
 const fs = require("fs");
@@ -71,6 +72,7 @@ const server = http.createServer((req, res) => {
     if (body.method === "broker.status") return send(res, 200, { ok: true, result: { ownerId: match[1], fake: true } });
     if (body.method === "broker.cleanup.owner") {
       fs.appendFileSync(${JSON.stringify(logPath)}, "cleanup-owner " + match[1] + " " + JSON.stringify(body.params || {}) + "\\n");
+      if (${JSON.stringify(cleanupMode)} === "hang") return;
       return send(res, 200, { ok: ${JSON.stringify(cleanupOk)}, result: { ownerId: match[1], cleaned: true, fake: true, failed: ${cleanupOk ? 0 : 1} } });
     }
     if (body.method === "broker.lease.list") return send(res, 200, { ok: true, result: { ownerId: match[1], backend: body.params.backend, leases: [] } });
@@ -83,8 +85,12 @@ const server = http.createServer((req, res) => {
   });
 });
 server.listen(port, host);
-process.on("SIGTERM", () => server.close(() => process.exit(0)));
-process.on("SIGINT", () => server.close(() => process.exit(0)));
+function shutdown() {
+  if (${JSON.stringify(cleanupMode)} === "hang") process.exit(0);
+  server.close(() => process.exit(0));
+}
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);
 `);
     chmodSync(fakeCcc, 0o755);
     return fakeCcc;
