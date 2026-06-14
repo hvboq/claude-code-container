@@ -137,6 +137,10 @@ Patterns to avoid as defaults:
     target device. They still support explicit broker routing with
     `broker: true`, `viaBroker: true`, or `autolaunch: true`, and
     `implicitBroker: false` keeps direct-provider behavior for diagnostics.
+    Explicit broker routing also covers Android emulator/device and iOS
+    Simulator video recording start/stop. Windows Sandbox and macOS VM video
+    recording stay on their guest-helper/SSH direct-provider bridges because
+    artifact transfer and helper availability are backend-local concerns.
 
 3. Backend adapters
    - `android-emulator`: Android SDK emulator and `adb`.
@@ -371,10 +375,18 @@ Broker contract status:
   inventory calls and device-id recording status checks when a broker is already
   reachable. These routes never start devices and fall back to direct providers
   when no broker is reachable.
+- `device_record_video_start` and `device_record_video_stop` can route through
+  `broker.device.tool.invoke` only when the caller explicitly requests broker
+  mode. The broker starts/stops owner-scoped Android `adb screenrecord` and iOS
+  Simulator `simctl recordVideo` processes, records host-broker ownership in the
+  owner device definition, keeps foreign owner state untouched, and reports
+  explicit `directProviderFallback` diagnostics for Windows Sandbox, macOS VM,
+  and physical iOS recording paths that remain helper/direct-provider backed.
 - Environment variables are not required for broker discovery, RPC, physical
-  lease/lifecycle command operations, or broker-routed Appium mobile actions.
-  Mutating non-lifecycle direct-provider broker routes and host toolchain cache
-  persistence hardening remain deferred.
+  lease/lifecycle command operations, broker-routed Appium mobile actions, or
+  broker-routed Android/iOS Simulator recording operations. Remaining
+  non-lifecycle helper/file/app/image routes are classified as explicit
+  direct-provider paths until they need host-broker process ownership.
 
 Host broker daemon skeleton status:
 
@@ -386,9 +398,10 @@ Host broker daemon skeleton status:
   host-side HTTP server. The server currently exposes `GET /health`,
   `GET /status`, and owner-scoped `POST /v1/owners/<owner-id>/rpc` for
   broker status/inventory/echo, owner runtime cleanup, physical lease
-  claim/list/release, lifecycle command plan/invoke methods, and read-only
-  `broker.device.tool.invoke` routes for `device_inventory` and
-  `device_record_video_status`. It also exposes `broker.apple.trust` for iOS
+  claim/list/release, lifecycle command plan/invoke methods, and
+  `broker.device.tool.invoke` routes for `device_inventory`,
+  `device_record_video_status`, `device_record_video_start`, and
+  `device_record_video_stop`. It also exposes `broker.apple.trust` for iOS
   real-device trust/network-pairing diagnostics and `broker.service.manager`
   for authenticated status/install/uninstall/start/stop service-manager actions.
   Linux hosts use a user `systemd` unit, macOS hosts use a user LaunchAgent,
@@ -408,9 +421,10 @@ Host broker daemon skeleton status:
 - MCP can now explicitly autolaunch and shut down this broker for broker tools
   plus mobile Appium tools; lifecycle tools and read-only owner-state
   inventory/recording status tools can automatically use an already reachable
-  owner broker. The current in-container MCP remains in direct-provider mode
-  for mutating non-lifecycle backend tools until broader broker routing is
-  implemented.
+  owner broker. Recording start/stop uses explicit broker routing for Android
+  and iOS Simulator when requested, while helper-backed desktop recording and
+  file/app/image operations remain direct-provider unless a later slice needs
+  central broker ownership for their host processes.
 
 ## MCP tools
 
@@ -514,8 +528,11 @@ Required common tools:
       capture, stop it, and download the owner-scoped artifact.
     - `device_record_video_status` is read-only and can route through a
       reachable owner broker to inspect owner recording metadata without
-      starting devices; start/stop recording remains a mutating direct-provider
-      path.
+      starting devices. `device_record_video_start` and
+      `device_record_video_stop` use explicit broker routing for Android
+      emulator/device and iOS Simulator processes; Windows Sandbox, macOS VM,
+      and physical iOS recording paths return direct-provider fallback
+      diagnostics from the broker and continue to use their existing helpers.
 
 17. `device_upload` / `device_download`
     - Transfers files through owner-scoped scratch paths.

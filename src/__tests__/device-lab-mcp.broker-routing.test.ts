@@ -1,7 +1,8 @@
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from "fs";
+import { createHash } from "crypto";
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { createServer } from "http";
 import { AddressInfo } from "net";
-import { homedir } from "os";
+import { homedir, hostname } from "os";
 import { join } from "path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createDeviceBrokerServer } from "../device-lab-broker.js";
@@ -27,6 +28,16 @@ describe("device-lab MCP broker routing", () => {
     afterAll(async () => {
         await cleanupDeviceLabMcpTestContext(context);
     }, TIMEOUT);
+
+    function mcpOwnerId() {
+        return createHash("sha256").update(`${hostname()}:${repoRoot}`).digest("hex").slice(0, 16);
+    }
+
+    function writeOwnerDevices(owner: string, stateKey: string, devices: unknown[]) {
+        const root = join(homeDir, ".ccc/devices/owners", owner, stateKey);
+        mkdirSync(root, { recursive: true });
+        writeFileSync(join(root, "devices.json"), JSON.stringify({ devices }));
+    }
 
     it("calls an explicitly supplied host broker RPC endpoint with owner token guard", { timeout: TIMEOUT }, async () => {
         const server = createDeviceBrokerServer({
@@ -70,6 +81,108 @@ describe("device-lab MCP broker routing", () => {
                 params: { wifiRealDevice: true },
             });
             expect(payload.attempts).toEqual([expect.objectContaining({ ok: true, status: 200 })]);
+        } finally {
+            await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+        }
+    });
+
+    it("routes explicit recording start and stop through the owner-scoped broker", { timeout: TIMEOUT }, async () => {
+        const owner = mcpOwnerId();
+        writeOwnerDevices(owner, "android", [{
+            id: "pixel-mcp-record",
+            status: "running",
+            backend: "android-emulator",
+            port: 5572,
+        }]);
+        const commandRunner = vi.fn((command) => ({
+            mode: command.mode,
+            provider: command.provider,
+            executable: command.executable,
+            args: command.args,
+            status: 0,
+            pid: command.mode === "detached" ? 13579 : undefined,
+            stdout: "ok",
+            stderr: "",
+        }));
+        const killSpy = vi.spyOn(process, "kill").mockImplementation(() => true);
+        const server = createDeviceBrokerServer({
+            cwd: repoRoot,
+            host: "127.0.0.1",
+            port: 0,
+            providerPaths: { adb: "/fake/adb" },
+            commandRunner,
+        });
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        const address = server.address() as AddressInfo;
+        try {
+            const start = await client.callTool({
+                name: "device_record_video_start",
+                arguments: {
+                    broker: true,
+                    backend: "android-emulator",
+                    deviceId: "pixel-mcp-record",
+                    remotePath: "/sdcard/mcp.mp4",
+                    localPath: "/tmp/mcp.mp4",
+                    timeLimitSec: 9,
+                    hostCandidates: ["127.0.0.1"],
+                    port: address.port,
+                    timeoutMs: 500,
+                },
+            });
+            expect(start.isError).not.toBe(true);
+            expect(JSON.parse(((start.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
+                ok: true,
+                method: "broker.device.tool.invoke",
+                routedBy: "device-mutating-broker",
+                result: expect.objectContaining({
+                    tool: "device_record_video_start",
+                    backend: "android-emulator",
+                    deviceId: "pixel-mcp-record",
+                    startsDevices: false,
+                    recording: expect.objectContaining({
+                        active: true,
+                        remotePath: "/sdcard/mcp.mp4",
+                        localPath: "/tmp/mcp.mp4",
+                        timeLimitSec: 9,
+                    }),
+                }),
+            }));
+
+            const stop = await client.callTool({
+                name: "device_record_video_stop",
+                arguments: {
+                    broker: true,
+                    backend: "android-emulator",
+                    deviceId: "pixel-mcp-record",
+                    hostCandidates: ["127.0.0.1"],
+                    port: address.port,
+                    timeoutMs: 500,
+                },
+            });
+            expect(stop.isError).not.toBe(true);
+            expect(JSON.parse(((stop.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
+                ok: true,
+                method: "broker.device.tool.invoke",
+                routedBy: "device-mutating-broker",
+                result: expect.objectContaining({
+                    tool: "device_record_video_stop",
+                    stopped: true,
+                    recording: expect.objectContaining({ active: false, localPath: "/tmp/mcp.mp4" }),
+                }),
+            }));
+            expect(killSpy).toHaveBeenCalledWith(13579, "SIGINT");
+            expect(commandRunner).toHaveBeenCalledWith(expect.objectContaining({
+                mode: "detached",
+                provider: "adb",
+                args: ["-s", "emulator-5572", "shell", "screenrecord", "--time-limit", "9", "/sdcard/mcp.mp4"],
+            }), expect.any(Object));
+            expect(commandRunner).toHaveBeenCalledWith(expect.objectContaining({
+                mode: "exec",
+                provider: "adb",
+                args: ["-s", "emulator-5572", "pull", "/sdcard/mcp.mp4", "/tmp/mcp.mp4"],
+            }), expect.any(Object));
+            const persisted = JSON.parse(readFileSync(join(homeDir, ".ccc/devices/owners", owner, "android", "devices.json"), "utf8"));
+            expect(persisted.devices[0].recording).toBeNull();
         } finally {
             await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
         }

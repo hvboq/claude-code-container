@@ -1,3 +1,4 @@
+import { spawn } from "child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -117,13 +118,334 @@ describe("device-lab host broker lifecycle commands", () => {
             expect(await unsupported.json()).toEqual(expect.objectContaining({
                 ok: false,
                 error: "broker-device-tool-not-supported",
-                supported: ["device_inventory", "device_record_video_status"],
+                supported: ["device_inventory", "device_record_video_status", "device_record_video_start", "device_record_video_stop"],
             }));
             expect(commandRunner).not.toHaveBeenCalled();
         } finally {
             await close(server);
             cleanupOwner(ownerId);
             cleanupOwner("6162636465666768");
+        }
+    });
+
+    it("starts and stops broker-owned Android recordings without touching foreign owner devices", async () => {
+        const ownerA = "aaaabbbbccccdddd";
+        const ownerB = "bbbbaaaaddddcccc";
+        const commands: unknown[] = [];
+        const commandRunner = vi.fn((command) => {
+            commands.push(command);
+            return {
+                mode: command.mode,
+                provider: command.provider,
+                executable: command.executable,
+                args: command.args,
+                status: 0,
+                pid: command.mode === "detached" ? 24680 : undefined,
+                stdout: "ok",
+                stderr: "",
+            };
+        });
+        const killSpy = vi.spyOn(process, "kill").mockImplementation(() => true);
+        const server = createDeviceBrokerServer({
+            cwd: "/project/broker-recording-test",
+            host: "127.0.0.1",
+            port: 0,
+            providerPaths: { adb: "/fake/adb" },
+            commandRunner,
+        });
+        const baseUrl = await listen(server);
+        const endpointA = ownerRpcEndpoint(baseUrl, ownerA);
+        const headersA = ownerRpcHeaders(ownerA);
+        try {
+            writeBrokerDevices(ownerA, "android", [{
+                id: "pixel-record",
+                status: "running",
+                backend: "android-emulator",
+                port: 5580,
+            }]);
+            writeBrokerDevices(ownerB, "android", [{
+                id: "pixel-record",
+                status: "running",
+                backend: "android-emulator",
+                port: 5590,
+                recording: { active: true, owner: "foreign" },
+            }]);
+
+            const unauthenticated = await fetch(endpointA, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                    method: "broker.device.tool.invoke",
+                    params: { tool: "device_record_video_start", backend: "android-emulator", deviceId: "pixel-record" },
+                }),
+            });
+            expect(unauthenticated.status).toBe(401);
+            expect(await unauthenticated.json()).toEqual(expect.objectContaining({ ok: false, error: "invalid-owner-token" }));
+            expect(commandRunner).not.toHaveBeenCalled();
+
+            const start = await fetch(endpointA, {
+                method: "POST",
+                headers: headersA,
+                body: JSON.stringify({
+                    method: "broker.device.tool.invoke",
+                    params: {
+                        tool: "device_record_video_start",
+                        backend: "android-emulator",
+                        deviceId: "pixel-record",
+                        remotePath: "/sdcard/owned.mp4",
+                        localPath: "/tmp/owned.mp4",
+                        timeLimitSec: 12,
+                    },
+                }),
+            });
+            expect(start.status).toBe(200);
+            expect(await start.json()).toEqual(expect.objectContaining({
+                ok: true,
+                result: expect.objectContaining({
+                    ownerId: ownerA,
+                    tool: "device_record_video_start",
+                    backend: "android-emulator",
+                    stateKey: "android",
+                    provider: "adb-screenrecord",
+                    startsDevices: false,
+                    recording: expect.objectContaining({
+                        active: true,
+                        authority: "host-broker",
+                        processOwner: "host-broker",
+                        remotePath: "/sdcard/owned.mp4",
+                        localPath: "/tmp/owned.mp4",
+                        timeLimitSec: 12,
+                        pid: 24680,
+                    }),
+                }),
+            }));
+            expect(commandRunner).toHaveBeenNthCalledWith(1, expect.objectContaining({
+                mode: "detached",
+                provider: "adb",
+                executable: "/fake/adb",
+                args: ["-s", "emulator-5580", "shell", "screenrecord", "--time-limit", "12", "/sdcard/owned.mp4"],
+            }), expect.any(Object));
+
+            const duplicate = await fetch(endpointA, {
+                method: "POST",
+                headers: headersA,
+                body: JSON.stringify({
+                    method: "broker.device.tool.invoke",
+                    params: { tool: "device_record_video_start", backend: "android-emulator", deviceId: "pixel-record" },
+                }),
+            });
+            expect(duplicate.status).toBe(409);
+            expect(await duplicate.json()).toEqual(expect.objectContaining({ ok: false, error: "recording-already-active" }));
+
+            const stop = await fetch(endpointA, {
+                method: "POST",
+                headers: headersA,
+                body: JSON.stringify({
+                    method: "broker.device.tool.invoke",
+                    params: { tool: "device_record_video_stop", backend: "android-emulator", deviceId: "pixel-record" },
+                }),
+            });
+            expect(stop.status).toBe(200);
+            expect(await stop.json()).toEqual(expect.objectContaining({
+                ok: true,
+                result: expect.objectContaining({
+                    stopped: true,
+                    recording: expect.objectContaining({ active: false, localPath: "/tmp/owned.mp4" }),
+                    device: expect.objectContaining({ id: "pixel-record", recording: null }),
+                }),
+            }));
+            expect(killSpy).toHaveBeenCalledWith(24680, "SIGINT");
+            expect(commands).toEqual([
+                expect.objectContaining({ args: ["-s", "emulator-5580", "shell", "screenrecord", "--time-limit", "12", "/sdcard/owned.mp4"] }),
+                expect.objectContaining({ args: ["-s", "emulator-5580", "shell", "pkill", "-2", "screenrecord"] }),
+                expect.objectContaining({ args: ["-s", "emulator-5580", "pull", "/sdcard/owned.mp4", "/tmp/owned.mp4"] }),
+                expect.objectContaining({ args: ["-s", "emulator-5580", "shell", "rm", "-f", "/sdcard/owned.mp4"] }),
+            ]);
+            expect(JSON.parse(readFileSync(join(backendRoot(ownerA, "android"), "devices.json"), "utf8")).devices[0].recording).toBeNull();
+            expect(JSON.parse(readFileSync(join(backendRoot(ownerB, "android"), "devices.json"), "utf8")).devices[0].recording).toEqual({ active: true, owner: "foreign" });
+        } finally {
+            await close(server);
+            cleanupOwner(ownerA);
+            cleanupOwner(ownerB);
+        }
+    });
+
+    it("reports explicit fallback diagnostics for broker recording providers that stay direct-provider", async () => {
+        const ownerId = "ccccddddaaaabbbb";
+        const commandRunner = vi.fn();
+        const server = createDeviceBrokerServer({
+            cwd: "/project/broker-recording-unsupported-test",
+            host: "127.0.0.1",
+            port: 0,
+            commandRunner,
+        });
+        const baseUrl = await listen(server);
+        const endpoint = ownerRpcEndpoint(baseUrl, ownerId);
+        const headers = ownerRpcHeaders(ownerId);
+        try {
+            writeBrokerDevices(ownerId, "windows", [{
+                id: "win-record",
+                status: "running",
+                backend: "windows-sandbox",
+            }]);
+            const start = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.device.tool.invoke",
+                    params: { tool: "device_record_video_start", backend: "windows-sandbox", deviceId: "win-record" },
+                }),
+            });
+            expect(start.status).toBe(501);
+            expect(await start.json()).toEqual(expect.objectContaining({
+                ok: false,
+                error: "broker-device-recording-unsupported",
+                directProviderFallback: true,
+                startsDevices: false,
+                backend: "windows-sandbox",
+                deviceId: "win-record",
+            }));
+            expect(commandRunner).not.toHaveBeenCalled();
+        } finally {
+            await close(server);
+            cleanupOwner(ownerId);
+        }
+    });
+
+    it("reports Android physical device broker recording provider consistently", async () => {
+        const ownerId = "ddddccccbbbbaaaa";
+        const server = createDeviceBrokerServer({ cwd: "/project/broker-recording-provider-test", host: "127.0.0.1", port: 0 });
+        const baseUrl = await listen(server);
+        const endpoint = ownerRpcEndpoint(baseUrl, ownerId);
+        const headers = ownerRpcHeaders(ownerId);
+        try {
+            writeBrokerDevices(ownerId, "android-device", [{
+                id: "android-real-record",
+                status: "attached",
+                backend: "android-device",
+                serial: "real-serial",
+            }]);
+            const status = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.device.tool.invoke",
+                    params: { tool: "device_record_video_status", backend: "android-device", deviceId: "android-real-record" },
+                }),
+            });
+            expect(status.status).toBe(200);
+            expect(await status.json()).toEqual(expect.objectContaining({
+                ok: true,
+                result: expect.objectContaining({
+                    backend: "android-device",
+                    stateKey: "android-device",
+                    provider: "adb-screenrecord",
+                    supported: true,
+                }),
+            }));
+        } finally {
+            await close(server);
+            cleanupOwner(ownerId);
+        }
+    });
+
+    it("does not persist broker recording state when the detached provider exits before ready", async () => {
+        const ownerId = "eeeeffffaaaabbbb";
+        const server = createDeviceBrokerServer({
+            cwd: "/project/broker-recording-early-exit-test",
+            host: "127.0.0.1",
+            port: 0,
+            providerPaths: { adb: process.execPath },
+        });
+        const baseUrl = await listen(server);
+        const endpoint = ownerRpcEndpoint(baseUrl, ownerId);
+        const headers = ownerRpcHeaders(ownerId);
+        try {
+            writeBrokerDevices(ownerId, "android", [{
+                id: "pixel-early-exit",
+                status: "running",
+                backend: "android-emulator",
+                port: 5582,
+            }]);
+            const start = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.device.tool.invoke",
+                    params: { tool: "device_record_video_start", backend: "android-emulator", deviceId: "pixel-early-exit" },
+                }),
+            });
+            expect(start.status).toBe(502);
+            expect(await start.json()).toEqual(expect.objectContaining({
+                ok: false,
+                error: "recording-start-failed",
+                execution: expect.objectContaining({
+                    provider: "adb",
+                    error: expect.stringContaining("exited before it was ready"),
+                }),
+            }));
+            expect(JSON.parse(readFileSync(join(backendRoot(ownerId, "android"), "devices.json"), "utf8")).devices[0].recording).toBeUndefined();
+        } finally {
+            await close(server);
+            cleanupOwner(ownerId);
+        }
+    });
+
+    it("keeps recording state active when a default-runner recorder does not exit on stop", async () => {
+        const ownerId = "ffffeeeeaaaabbbb";
+        const stubborn = spawn(process.execPath, ["-e", "process.on('SIGINT',()=>{}); setInterval(()=>{}, 1000);"], {
+            detached: true,
+            stdio: "ignore",
+        });
+        stubborn.unref();
+        const server = createDeviceBrokerServer({
+            cwd: "/project/broker-recording-stubborn-stop-test",
+            host: "127.0.0.1",
+            port: 0,
+            providerPaths: { adb: process.execPath },
+        });
+        const baseUrl = await listen(server);
+        const endpoint = ownerRpcEndpoint(baseUrl, ownerId);
+        const headers = ownerRpcHeaders(ownerId);
+        try {
+            writeBrokerDevices(ownerId, "android", [{
+                id: "pixel-stubborn-stop",
+                status: "running",
+                backend: "android-emulator",
+                port: 5584,
+                recording: {
+                    active: true,
+                    provider: "adb-screenrecord",
+                    pid: stubborn.pid,
+                    remotePath: "/sdcard/stubborn.mp4",
+                    localPath: "/tmp/stubborn.mp4",
+                },
+            }]);
+            const stop = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.device.tool.invoke",
+                    params: { tool: "device_record_video_stop", backend: "android-emulator", deviceId: "pixel-stubborn-stop" },
+                }),
+            });
+            expect(stop.status).toBe(502);
+            expect(await stop.json()).toEqual(expect.objectContaining({
+                ok: false,
+                error: "recording-process-still-running",
+                recording: expect.objectContaining({ active: true, pid: stubborn.pid }),
+                startsDevices: false,
+            }));
+            expect(JSON.parse(readFileSync(join(backendRoot(ownerId, "android"), "devices.json"), "utf8")).devices[0].recording).toEqual(expect.objectContaining({
+                active: true,
+                pid: stubborn.pid,
+            }));
+        } finally {
+            if (stubborn.pid) {
+                try { process.kill(-stubborn.pid, "SIGKILL"); } catch { /* already gone */ }
+            }
+            await close(server);
+            cleanupOwner(ownerId);
         }
     });
 

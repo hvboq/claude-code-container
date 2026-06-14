@@ -813,6 +813,9 @@ export async function brokerDeviceTool(options = {}) {
             tool,
             backend: options.backend,
             deviceId: options.deviceId,
+            remotePath: options.remotePath,
+            localPath: options.localPath,
+            timeLimitSec: options.timeLimitSec,
         },
     });
 }

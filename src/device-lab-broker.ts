@@ -13,6 +13,8 @@ export const DEVICE_BROKER_INVENTORY_FILE_LIMIT = 256 * 1024;
 export const DEVICE_BROKER_INVENTORY_DEVICE_LIMIT = 200;
 export const DEVICE_BROKER_COMMAND_TIMEOUT_MS = 5000;
 export const DEVICE_BROKER_COMMAND_OUTPUT_LIMIT = 32 * 1024;
+const DEVICE_BROKER_DETACHED_READY_MS = 150;
+const DEVICE_BROKER_RECORDING_STOP_TIMEOUT_MS = 3000;
 const DEVICE_BROKER_BACKEND_STATE_KEYS = ["android", "android-device", "ios", "ios-device", "windows", "macos"];
 const DEVICE_BROKER_PHYSICAL_BACKENDS = new Set(["android-device", "ios-device"]);
 const DEVICE_BROKER_MACOS_PROVIDERS = new Set(["tart", "vz", "utmctl"]);
@@ -33,11 +35,12 @@ const DEVICE_BROKER_APPIUM_BACKENDS = new Map([
 const DEVICE_BROKER_STATE_BACKENDS = new Map([...DEVICE_BROKER_COMMAND_BACKENDS].map(([backend, stateKey]) => [stateKey, backend]));
 const DEVICE_BROKER_LIFECYCLE_COMMANDS = new Set(["device_status", "device_start", "device_stop", "device_delete"]);
 const LIFECYCLE_METHOD_RE = /^(device|mobile)\./;
-const DEVICE_BROKER_TOOL_METHODS = new Set(["device_inventory", "device_record_video_status"]);
+const DEVICE_BROKER_TOOL_METHODS = new Set(["device_inventory", "device_record_video_status", "device_record_video_start", "device_record_video_stop"]);
 const DEVICE_BROKER_SERVICE_ACTIONS = new Set(["status", "install", "uninstall", "start", "stop"]);
 const DEVICE_BROKER_APPLE_TRUST_ACTIONS = new Set(["status", "pair", "connect"]);
 const DEVICE_BROKER_RECORDING_PROVIDERS = new Map([
     ["android", "adb-screenrecord"],
+    ["android-device", "adb-screenrecord"],
     ["ios", "simctl-recordVideo"],
     ["windows", "windows-helper-frame-archive"],
     ["macos", "ssh-screencapture-video"],
@@ -102,6 +105,9 @@ type DeviceToolParamSuccess = {
     backend: string | null;
     stateKey: string | null;
     deviceId: string | null;
+    remotePath: string | null;
+    localPath: string | null;
+    timeLimitSec: number | null;
 };
 type AttachParamError = { ok: false; status: number; error: string; allowed?: string[] };
 type AttachParamSuccess = {
@@ -295,6 +301,7 @@ function normalizeBrokerOptions(options: DeviceBrokerOptions = {}) {
         providerPaths: options.providerPaths || {},
         commandTimeoutMs,
         commandRunner: options.commandRunner || defaultProviderCommandRunner,
+        usesDefaultCommandRunner: !options.commandRunner,
         platform: options.platform || process.platform,
         cliPath: options.cliPath || process.argv[1] || "ccc",
     };
@@ -867,8 +874,14 @@ function validateDeviceToolParams(params: unknown): DeviceToolParamError | Devic
         return { ok: false, status: 400, error: "invalid-device-tool-backend", allowed: [...DEVICE_BROKER_COMMAND_BACKENDS.keys()] };
     }
     const deviceId = typeof record.deviceId === "string" && record.deviceId ? record.deviceId : null;
-    if (tool === "device_record_video_status" && !deviceId) return { ok: false, status: 400, error: "missing-device-id" };
-    return { ok: true, tool, backend, stateKey: stateKey || null, deviceId };
+    if ((tool === "device_record_video_status" || tool === "device_record_video_start" || tool === "device_record_video_stop") && !deviceId) {
+        return { ok: false, status: 400, error: "missing-device-id" };
+    }
+    const remotePath = typeof record.remotePath === "string" && record.remotePath ? record.remotePath : null;
+    const localPath = typeof record.localPath === "string" && record.localPath ? record.localPath : null;
+    const rawTimeLimit = Number(record.timeLimitSec);
+    const timeLimitSec = Number.isFinite(rawTimeLimit) ? Math.max(1, Math.min(1800, Math.floor(rawTimeLimit))) : null;
+    return { ok: true, tool, backend, stateKey: stateKey || null, deviceId, remotePath, localPath, timeLimitSec };
 }
 
 function invokeDeviceInventory(ownerId: string, parsed: DeviceToolParamSuccess) {
@@ -896,9 +909,11 @@ function invokeDeviceInventory(ownerId: string, parsed: DeviceToolParamSuccess) 
     };
 }
 
-function invokeDeviceRecordingStatus(ownerId: string, parsed: DeviceToolParamSuccess) {
+type DeviceToolMatch = { stateKey: string; backend: string | null; device: Record<string, unknown> };
+
+function findOwnerDeviceForTool(ownerId: string, parsed: DeviceToolParamSuccess): DeviceToolMatch | BrokerRpcResult {
     const stateKeys = parsed.stateKey ? [parsed.stateKey] : DEVICE_BROKER_BACKEND_STATE_KEYS;
-    const matches: Array<{ stateKey: string; backend: string | null; device: Record<string, unknown> }> = [];
+    const matches: DeviceToolMatch[] = [];
     for (const stateKey of stateKeys) {
         const devices = readOwnerDevices(ownerId, stateKey);
         const found = devices.find((device) => device && typeof device === "object" && (device as Record<string, unknown>).id === parsed.deviceId);
@@ -910,7 +925,12 @@ function invokeDeviceRecordingStatus(ownerId: string, parsed: DeviceToolParamSuc
     if (matches.length > 1) {
         return { status: 409, payload: { ok: false, error: "ambiguous-device-backend", deviceId: parsed.deviceId, matches: matches.map((match) => match.backend) } };
     }
-    const match = matches[0];
+    return matches[0];
+}
+
+function invokeDeviceRecordingStatus(ownerId: string, parsed: DeviceToolParamSuccess) {
+    const match = findOwnerDeviceForTool(ownerId, parsed);
+    if ("status" in match) return match;
     const provider = DEVICE_BROKER_RECORDING_PROVIDERS.get(match.stateKey) || null;
     return {
         status: 200,
@@ -932,7 +952,302 @@ function invokeDeviceRecordingStatus(ownerId: string, parsed: DeviceToolParamSuc
     };
 }
 
-function invokeDeviceTool(ownerId: string, params: unknown): BrokerRpcResult {
+function ownerRecordingDir(ownerId: string, stateKey: string, deviceId: string) {
+    return join(brokerRoot(), "owners", ownerId, stateKey, deviceId, "recordings");
+}
+
+function ownerRecordingLocalPath(ownerId: string, stateKey: string, deviceId: string, extension: string) {
+    return join(ownerRecordingDir(ownerId, stateKey, deviceId), `recording-${Date.now()}.${extension}`);
+}
+
+async function sleep(ms: number) {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function processIsAlive(pid: unknown) {
+    if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+async function waitForProcessExit(pid: unknown, timeoutMs = DEVICE_BROKER_RECORDING_STOP_TIMEOUT_MS) {
+    if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return true;
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    while (Date.now() <= deadline) {
+        if (!processIsAlive(pid)) return true;
+        await sleep(50);
+    }
+    return !processIsAlive(pid);
+}
+
+async function startDetachedProviderCommand(command: ProviderCommand, normalized: ReturnType<typeof normalizeBrokerOptions>, label: string): Promise<ProviderCommandResult> {
+    if (command.mode !== "detached") {
+        return normalized.commandRunner(command, {
+            timeoutMs: normalized.commandTimeoutMs,
+            outputLimit: DEVICE_BROKER_COMMAND_OUTPUT_LIMIT,
+        });
+    }
+    if (!command.executable) {
+        return { mode: "detached", provider: command.provider, error: "missing-executable", status: null };
+    }
+    const executable = command.executable;
+    if (!executableExists(executable)) {
+        return { mode: "detached", provider: command.provider, executable, args: command.args || [], status: null, error: "executable-not-found" };
+    }
+    return await new Promise((resolve) => {
+        let settled = false;
+        let child: ReturnType<typeof spawn> | null = null;
+        const done = (result: ProviderCommandResult) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve(result);
+        };
+        const ready = () => {
+            if (settled || !child) return;
+            settled = true;
+            child.unref();
+            resolve({ mode: "detached", provider: command.provider, executable, args: command.args || [], pid: child.pid, status: 0 });
+        };
+        const timer = setTimeout(ready, DEVICE_BROKER_DETACHED_READY_MS);
+        try {
+            const spawned = spawn(executable, command.args || [], { detached: true, stdio: "ignore" });
+            child = spawned;
+            spawned.once("error", (error) => done({ mode: "detached", provider: command.provider, executable, args: command.args || [], status: null, error: `${label} failed to start: ${error.message}` }));
+            spawned.once("exit", (code, signal) => done({ mode: "detached", provider: command.provider, executable, args: command.args || [], pid: spawned.pid, status: code, signal, error: `${label} exited before it was ready: ${signal || `exit ${code}`}` }));
+        } catch (error) {
+            done({ mode: "detached", provider: command.provider, executable, args: command.args || [], status: null, error: error instanceof Error ? error.message : String(error) });
+        }
+    });
+}
+
+function updateOwnerDeviceRecord(ownerId: string, stateKey: string, deviceId: string, updater: (device: Record<string, unknown>) => Record<string, unknown>) {
+    const devices = readOwnerDevices(ownerId, stateKey);
+    let updatedDevice: Record<string, unknown> | null = null;
+    const updatedDevices = devices.map((candidate) => {
+        if (candidate && typeof candidate === "object" && (candidate as { id?: unknown }).id === deviceId) {
+            updatedDevice = updater(candidate as Record<string, unknown>);
+            return updatedDevice;
+        }
+        return candidate;
+    });
+    if (updatedDevice) writeOwnerDevices(ownerId, stateKey, updatedDevices);
+    return updatedDevice;
+}
+
+function recordingUnsupported(ownerId: string, parsed: DeviceToolParamSuccess, match: DeviceToolMatch, reason: string): BrokerRpcResult {
+    return {
+        status: 501,
+        payload: {
+            ok: false,
+            error: "broker-device-recording-unsupported",
+            ownerId,
+            tool: parsed.tool,
+            backend: match.backend,
+            stateKey: match.stateKey,
+            deviceId: parsed.deviceId,
+            reason,
+            directProviderFallback: true,
+            startsDevices: false,
+        },
+    };
+}
+
+function recordingStartPlan(ownerId: string, parsed: DeviceToolParamSuccess, match: DeviceToolMatch, normalized: ReturnType<typeof normalizeBrokerOptions>): { command: ProviderCommand; recording: Record<string, unknown> } | { error: BrokerRpcResult } {
+    const deviceId = String(parsed.deviceId);
+    const provider = DEVICE_BROKER_RECORDING_PROVIDERS.get(match.stateKey) || "unknown";
+    const now = new Date().toISOString();
+    if (match.stateKey === "android" || match.stateKey === "android-device") {
+        const serial = androidSerial(match.device);
+        if (!serial) {
+            return { error: { status: 400, payload: { ok: false, error: "missing-provider-metadata", missing: ["serial or port"], backend: match.backend, deviceId } } };
+        }
+        const remotePath = parsed.remotePath || `/sdcard/ccc-${deviceId}-recording.mp4`;
+        const localPath = parsed.localPath || ownerRecordingLocalPath(ownerId, match.stateKey, deviceId, "mp4");
+        mkdirSync(dirname(localPath), { recursive: true });
+        const timeLimitSec = parsed.timeLimitSec || 180;
+        return {
+            command: {
+                mode: "detached",
+                provider: "adb",
+                executable: executableFor("adb", normalized),
+                args: ["-s", serial, "shell", "screenrecord", "--time-limit", String(timeLimitSec), remotePath],
+            },
+            recording: {
+                active: true,
+                provider,
+                authority: "host-broker",
+                processOwner: "host-broker",
+                startedBy: "broker.device.recording.start",
+                remotePath,
+                localPath,
+                timeLimitSec,
+                startedAt: now,
+            },
+        };
+    }
+    if (match.stateKey === "ios") {
+        const target = field(match.device, "udid") || field(match.device, "simulatorName");
+        if (!target) {
+            return { error: { status: 400, payload: { ok: false, error: "missing-provider-metadata", missing: ["udid or simulatorName"], backend: match.backend, deviceId } } };
+        }
+        const localPath = parsed.localPath || ownerRecordingLocalPath(ownerId, match.stateKey, deviceId, "mp4");
+        mkdirSync(dirname(localPath), { recursive: true });
+        return {
+            command: {
+                mode: "detached",
+                provider: "xcrun",
+                executable: executableFor("xcrun", normalized),
+                args: ["simctl", "io", target, "recordVideo", localPath],
+            },
+            recording: {
+                active: true,
+                provider,
+                authority: "host-broker",
+                processOwner: "host-broker",
+                startedBy: "broker.device.recording.start",
+                localPath,
+                timeLimitSec: parsed.timeLimitSec,
+                startedAt: now,
+            },
+        };
+    }
+    if (match.stateKey === "ios-device") return { error: recordingUnsupported(ownerId, parsed, match, "physical iOS recording is not mutated through broker.device.tool.invoke; use a dedicated Appium/Xcode/device-farm path when available") };
+    if (match.stateKey === "windows") return { error: recordingUnsupported(ownerId, parsed, match, "Windows Sandbox recording uses the guest-helper file channel and remains a direct-provider helper operation") };
+    if (match.stateKey === "macos") return { error: recordingUnsupported(ownerId, parsed, match, "macOS VM recording uses the SSH guest-helper bridge and remains a direct-provider helper operation") };
+    return { error: recordingUnsupported(ownerId, parsed, match, "recording is not supported for this backend through broker.device.tool.invoke") };
+}
+
+async function invokeDeviceRecordingStart(ownerId: string, parsed: DeviceToolParamSuccess, normalized: ReturnType<typeof normalizeBrokerOptions>) {
+    const match = findOwnerDeviceForTool(ownerId, parsed);
+    if ("status" in match) return match;
+    const currentRecording = match.device.recording && typeof match.device.recording === "object" ? match.device.recording as Record<string, unknown> : null;
+    if (currentRecording?.active) {
+        return { status: 409, payload: { ok: false, error: "recording-already-active", ownerId, backend: match.backend, stateKey: match.stateKey, deviceId: parsed.deviceId, recording: currentRecording } };
+    }
+    const plan = recordingStartPlan(ownerId, parsed, match, normalized);
+    if ("error" in plan) return plan.error;
+    const execution = normalized.usesDefaultCommandRunner
+        ? await startDetachedProviderCommand(plan.command, normalized, String(plan.recording.provider || parsed.tool))
+        : normalized.commandRunner(plan.command, {
+            timeoutMs: normalized.commandTimeoutMs,
+            outputLimit: DEVICE_BROKER_COMMAND_OUTPUT_LIMIT,
+        });
+    if (!commandSucceeded(execution)) {
+        return { status: 502, payload: { ok: false, error: "recording-start-failed", ownerId, backend: match.backend, stateKey: match.stateKey, deviceId: parsed.deviceId, execution } };
+    }
+    const recording: Record<string, unknown> = { ...plan.recording, pid: execution.pid ?? null };
+    const updated = updateOwnerDeviceRecord(ownerId, match.stateKey, String(parsed.deviceId), (device) => ({
+        ...device,
+        recording,
+        updatedAt: new Date().toISOString(),
+    }));
+    return {
+        status: 200,
+        payload: {
+            ok: true,
+            result: {
+                ownerId,
+                tool: parsed.tool,
+                backend: match.backend,
+                stateKey: match.stateKey,
+                deviceId: parsed.deviceId,
+                provider: recording.provider,
+                recording,
+                device: updated,
+                execution,
+                source: "host-broker-owner-state",
+                startsDevices: false,
+            },
+        },
+    };
+}
+
+async function invokeDeviceRecordingStop(ownerId: string, parsed: DeviceToolParamSuccess, normalized: ReturnType<typeof normalizeBrokerOptions>) {
+    const match = findOwnerDeviceForTool(ownerId, parsed);
+    if ("status" in match) return match;
+    const recording = match.device.recording && typeof match.device.recording === "object" ? match.device.recording as Record<string, unknown> : null;
+    if (!recording?.active) {
+        return { status: 409, payload: { ok: false, error: "recording-not-active", ownerId, backend: match.backend, stateKey: match.stateKey, deviceId: parsed.deviceId, recording: recording || null } };
+    }
+    if (match.stateKey === "windows") return recordingUnsupported(ownerId, parsed, match, "Windows Sandbox recording stop uses the guest-helper file channel and remains a direct-provider helper operation");
+    if (match.stateKey === "macos") return recordingUnsupported(ownerId, parsed, match, "macOS VM recording stop uses the SSH guest-helper bridge and remains a direct-provider helper operation");
+    if (match.stateKey === "ios-device") return recordingUnsupported(ownerId, parsed, match, "physical iOS recording stop is not managed through broker.device.tool.invoke");
+
+    const signal = processSignal(recording.pid, "SIGINT");
+    if (signal.attempted && !signal.ok) {
+        return { status: 502, payload: { ok: false, error: "recording-stop-signal-failed", ownerId, backend: match.backend, stateKey: match.stateKey, deviceId: parsed.deviceId, signal, recording, startsDevices: false } };
+    }
+    const executions: ProviderCommandResult[] = [];
+    let artifactCopy: ProviderCommandResult | null = null;
+    let stopCommandFailed: ProviderCommandResult | null = null;
+    const provider = DEVICE_BROKER_RECORDING_PROVIDERS.get(match.stateKey) || String(recording.provider || "unknown");
+    const localPath = parsed.localPath || (typeof recording.localPath === "string" ? recording.localPath : ownerRecordingLocalPath(ownerId, match.stateKey, String(parsed.deviceId), "mp4"));
+    mkdirSync(dirname(localPath), { recursive: true });
+    let serial: string | null = null;
+    if (match.stateKey === "android" || match.stateKey === "android-device") {
+        serial = androidSerial(match.device);
+        if (!serial) return { status: 400, payload: { ok: false, error: "missing-provider-metadata", missing: ["serial or port"], backend: match.backend, deviceId: parsed.deviceId } };
+        const pkillCommand: ProviderCommand = { mode: "exec", provider: "adb", executable: executableFor("adb", normalized), args: ["-s", serial, "shell", "pkill", "-2", "screenrecord"] };
+        const pkill = normalized.commandRunner(pkillCommand, { timeoutMs: normalized.commandTimeoutMs, outputLimit: DEVICE_BROKER_COMMAND_OUTPUT_LIMIT });
+        executions.push(pkill);
+        if (!commandSucceeded(pkill)) stopCommandFailed = pkill;
+    }
+    const processExited = normalized.usesDefaultCommandRunner
+        ? await waitForProcessExit(recording.pid, DEVICE_BROKER_RECORDING_STOP_TIMEOUT_MS)
+        : true;
+    if (!processExited) {
+        return { status: 502, payload: { ok: false, error: "recording-process-still-running", ownerId, backend: match.backend, stateKey: match.stateKey, deviceId: parsed.deviceId, signal, executions, recording, startsDevices: false } };
+    }
+    if (stopCommandFailed && !signal.stale) {
+        return { status: 502, payload: { ok: false, error: "recording-stop-command-failed", ownerId, backend: match.backend, stateKey: match.stateKey, deviceId: parsed.deviceId, signal, executions, recording, startsDevices: false } };
+    }
+    if (match.stateKey === "android" || match.stateKey === "android-device") {
+        if (!serial) return { status: 400, payload: { ok: false, error: "missing-provider-metadata", missing: ["serial or port"], backend: match.backend, deviceId: parsed.deviceId } };
+        if (typeof recording.remotePath === "string" && recording.remotePath) {
+            const pullCommand: ProviderCommand = { mode: "exec", provider: "adb", executable: executableFor("adb", normalized), args: ["-s", serial, "pull", recording.remotePath, localPath] };
+            artifactCopy = normalized.commandRunner(pullCommand, { timeoutMs: normalized.commandTimeoutMs, outputLimit: DEVICE_BROKER_COMMAND_OUTPUT_LIMIT });
+            executions.push(artifactCopy);
+            const rmCommand: ProviderCommand = { mode: "exec", provider: "adb", executable: executableFor("adb", normalized), args: ["-s", serial, "shell", "rm", "-f", recording.remotePath] };
+            executions.push(normalized.commandRunner(rmCommand, { timeoutMs: normalized.commandTimeoutMs, outputLimit: DEVICE_BROKER_COMMAND_OUTPUT_LIMIT }));
+        }
+    }
+    const stoppedAt = new Date().toISOString();
+    const updated = updateOwnerDeviceRecord(ownerId, match.stateKey, String(parsed.deviceId), (device) => ({
+        ...device,
+        recording: null,
+        updatedAt: stoppedAt,
+    }));
+    const copyFailed = artifactCopy && !commandSucceeded(artifactCopy);
+    return {
+        status: copyFailed ? 502 : 200,
+        payload: {
+            ok: !copyFailed,
+            ...(copyFailed ? { error: "recording-artifact-copy-failed" } : {}),
+            result: {
+                ownerId,
+                tool: parsed.tool,
+                backend: match.backend,
+                stateKey: match.stateKey,
+                deviceId: parsed.deviceId,
+                stopped: true,
+                provider,
+                signal,
+                executions,
+                recording: { ...recording, active: false, localPath, stoppedAt },
+                device: updated,
+                source: "host-broker-owner-state",
+                startsDevices: false,
+            },
+        },
+    };
+}
+
+async function invokeDeviceTool(ownerId: string, params: unknown, normalized: ReturnType<typeof normalizeBrokerOptions>): Promise<BrokerRpcResult> {
     const parsed = validateDeviceToolParams(params);
     if (!parsed.ok) {
         const { status, ...payload } = parsed;
@@ -940,6 +1255,8 @@ function invokeDeviceTool(ownerId: string, params: unknown): BrokerRpcResult {
     }
     if (parsed.tool === "device_inventory") return invokeDeviceInventory(ownerId, parsed);
     if (parsed.tool === "device_record_video_status") return invokeDeviceRecordingStatus(ownerId, parsed);
+    if (parsed.tool === "device_record_video_start") return await invokeDeviceRecordingStart(ownerId, parsed, normalized);
+    if (parsed.tool === "device_record_video_stop") return await invokeDeviceRecordingStop(ownerId, parsed, normalized);
     return { status: 501, payload: { ok: false, error: "broker-device-tool-not-supported", supported: [...DEVICE_BROKER_TOOL_METHODS] } };
 }
 
@@ -2820,7 +3137,7 @@ async function handleBrokerRpc(ownerId: string, body: unknown, normalized: Retur
     if (method === "broker.apple.trust") return appleTrustStatus(ownerId, rpc.params, normalized);
     if (method === "broker.command.plan") return lifecycleCommandPlan(ownerId, rpc.params, normalized);
     if (method === "broker.command.invoke") return lifecycleCommandInvoke(ownerId, rpc.params, normalized);
-    if (method === "broker.device.tool.invoke") return invokeDeviceTool(ownerId, rpc.params);
+    if (method === "broker.device.tool.invoke") return invokeDeviceTool(ownerId, rpc.params, normalized);
     if (method === "broker.appium.status") return appiumSessionStatus(ownerId, rpc.params);
     if (method === "broker.appium.list") return appiumSessionList(ownerId, rpc.params);
     if (method === "broker.appium.record") return recordAppiumSession(ownerId, rpc.params);

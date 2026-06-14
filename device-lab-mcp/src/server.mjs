@@ -17,6 +17,7 @@ const FLOW_MAX_STEPS = 50;
 const FLOW_ALLOWED_DEVICE_TOOLS = new Set(["device_status", "device_screenshot"]);
 const BROKER_LIFECYCLE_COMMANDS = new Set(["device_status", "device_start", "device_stop", "device_delete"]);
 const BROKER_READONLY_DEVICE_TOOLS = new Set(["device_inventory", "device_record_video_status"]);
+const BROKER_MUTATING_DEVICE_TOOLS = new Set(["device_record_video_start", "device_record_video_stop"]);
 const LIFECYCLE_STATE_BACKENDS = new Map([
     ["android", "android-emulator"],
     ["android-device", "android-device"],
@@ -100,7 +101,8 @@ function wantsBrokerLifecycle(name, args) {
 }
 
 function wantsBrokerDeviceTool(name, args) {
-    return BROKER_READONLY_DEVICE_TOOLS.has(name) && (args?.broker === true || args?.viaBroker === true || args?.autolaunch === true);
+    return (BROKER_READONLY_DEVICE_TOOLS.has(name) || BROKER_MUTATING_DEVICE_TOOLS.has(name))
+        && (args?.broker === true || args?.viaBroker === true || args?.autolaunch === true);
 }
 
 function optsOutOfImplicitBroker(args) {
@@ -470,7 +472,7 @@ async function handleBrokerDeviceTool(name, args) {
         tool: name,
         autolaunch: args?.autolaunch,
     });
-    return jsonResult({ ...result, routedBy: "device-readonly-broker" });
+    return jsonResult({ ...result, routedBy: BROKER_MUTATING_DEVICE_TOOLS.has(name) ? "device-mutating-broker" : "device-readonly-broker" });
 }
 
 async function maybeHandleImplicitBrokerDeviceTool(name, args) {
