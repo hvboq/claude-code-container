@@ -263,7 +263,7 @@ Broker contract status:
   capped at eight host candidates and 2000ms per candidate.
 - When called with `autolaunch: true`, `device_broker_status`,
   `device_broker_rpc`, `device_broker_lease`, `device_broker_attach`,
-  `device_broker_command`, and opt-in lifecycle tools
+  `device_broker_command`, `device_broker_service`, and opt-in lifecycle tools
   first reuse a healthy broker if one is reachable, then check owner-scoped
   runtime metadata, and finally start `ccc devices broker serve --host
   <host> --port <port>` only for the broker process. This does not start
@@ -282,6 +282,14 @@ Broker contract status:
   owner runtime, then stops the MCP-owned broker recorded for the current owner
   and removes runtime metadata. The MCP process also registers a best-effort
   exit cleanup hook for broker children it launched.
+- `device_broker_service` calls an authenticated host broker RPC for
+  service-manager status/install/uninstall/start/stop. The tool does not start
+  devices; `autolaunch: true` starts only the broker process when needed.
+  `dryRun: true` returns planned definition files and manager commands without
+  mutating the host service manager. Mutating service actions are bound to the
+  CCC owner that installed the host service through CCC; other owners can read
+  status or dry-run plans but receive an authorization diagnostic for
+  install/start/stop/uninstall attempts against that owner-bound service.
 - `device_backends` includes the same broker diagnostics so agents can decide
   whether they are in direct-provider mode or explicit host-broker mode before
   requesting lifecycle work.
@@ -334,33 +342,43 @@ Broker contract status:
 - Environment variables are not required for broker discovery, RPC, physical
   lease/lifecycle command operations, or broker-routed Appium mobile actions.
   Mutating non-lifecycle direct-provider broker routes, Apple device
-  pairing/trust bootstrap through the broker, and permanent host service
-  manager integration remain deferred.
+  pairing/trust bootstrap through the broker, and host toolchain cache
+  persistence hardening remain deferred.
 
 Host broker daemon skeleton status:
 
 - `ccc devices broker status` prints the host broker's default bind address,
   port, current owner namespace, state roots, implemented HTTP status/health
   surface, secret-backed owner RPC auth, Appium broker routing coverage, and
-  deferred implicit-default-routing/service-manager work without starting any
-  devices.
+  host service-manager availability without starting any devices.
 - `ccc devices broker serve [--host HOST] [--port PORT]` starts a small
   host-side HTTP server. The server currently exposes `GET /health`,
   `GET /status`, and owner-scoped `POST /v1/owners/<owner-id>/rpc` for
   broker status/inventory/echo, owner runtime cleanup, physical lease
   claim/list/release, lifecycle command plan/invoke methods, and read-only
   `broker.device.tool.invoke` routes for `device_inventory` and
-  `device_record_video_status`. It returns JSON errors for
+  `device_record_video_status`. It also exposes `broker.service.manager` for
+  authenticated status/install/uninstall/start/stop service-manager actions.
+  Linux hosts use a user `systemd` unit, macOS hosts use a user LaunchAgent,
+  Windows hosts use a user scheduled task, and unsupported or missing managers
+  return explicit diagnostics. Host service-manager mutation records the
+  installing CCC owner in `~/.ccc/devices/broker/service/owner.json`; later
+  mutating RPC calls from other owners are rejected instead of changing the
+  shared host service. It returns JSON errors for
   unsupported methods/routes and rejects missing owner tokens, owner mismatches,
   invalid JSON, oversized requests, invalid lease or command params,
   cross-owner lease operations, unknown methods, missing provider metadata, and
   failed provider commands.
+- `ccc devices broker service <status|install|uninstall|start|stop>` exposes
+  the same platform-specific service-manager contract from the host CLI.
+  `--dry-run` prints the planned definition files and manager commands without
+  writing files or running host service commands.
 - MCP can now explicitly autolaunch and shut down this broker for broker tools
   plus mobile Appium tools; lifecycle tools and read-only owner-state
   inventory/recording status tools can automatically use an already reachable
   owner broker. The current in-container MCP remains in direct-provider mode
-  for mutating non-lifecycle backend tools until broader broker routing and
-  permanent host service-manager integration are implemented.
+  for mutating non-lifecycle backend tools until broader broker routing is
+  implemented.
 
 ## MCP tools
 

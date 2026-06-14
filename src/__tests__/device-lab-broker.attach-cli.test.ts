@@ -1,12 +1,15 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { homedir, tmpdir } from "os";
 import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
     createDeviceBrokerServer,
     deviceBrokerCli,
+    deviceBrokerService,
     deviceBrokerOwnerToken,
+    formatDeviceBrokerService,
     formatDeviceBrokerStatus,
+    parseBrokerServiceArgs,
     parseBrokerServeArgs,
     startDeviceBrokerServe,
 } from "../device-lab-broker.js";
@@ -306,6 +309,155 @@ describe("device-lab host broker physical attach and CLI", () => {
         }));
         expect(listen).toHaveBeenCalledWith(19001, "0.0.0.0", expect.any(Function));
         expect(log).toHaveBeenCalledWith("ccc-device-broker listening on http://0.0.0.0:19001");
+    });
+
+    it("plans broker service actions for Linux user systemd without side effects in dry-run mode", () => {
+        const result = deviceBrokerService("install", {
+            cwd: "/project/broker-service-linux-test",
+            host: "127.0.0.1",
+            port: 19002,
+            platform: "linux",
+            cliPath: "/opt/ccc/dist/index.js",
+            providerPaths: { systemctl: "/usr/bin/systemctl" },
+            dryRun: true,
+        });
+
+        expect(result.ok).toBe(true);
+        expect(result.service.manager).toBe("systemd-user");
+        expect(result.service.definitionPath).toContain(".config/systemd/user/ccc-device-broker.service");
+        expect(result.service.command).toEqual([
+            process.execPath,
+            "/opt/ccc/dist/index.js",
+            "devices",
+            "broker",
+            "serve",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "19002",
+        ]);
+        expect(result.service.commands.map((command) => command.args)).toEqual([
+            ["--user", "daemon-reload"],
+            ["--user", "enable", "ccc-device-broker.service"],
+        ]);
+        expect(existsSync(result.service.definitionPath || "")).toBe(false);
+    });
+
+    it("installs and uninstalls Linux broker service definitions through injected systemd commands", () => {
+        const commandRunner = vi.fn(() => ({ mode: "exec", provider: "systemctl", executable: "/usr/bin/systemctl", args: [], status: 0, stdout: "", stderr: "" }));
+        const install = deviceBrokerService("install", {
+            cwd: "/project/broker-service-install-test",
+            platform: "linux",
+            cliPath: "/opt/ccc/dist/index.js",
+            providerPaths: { systemctl: "/usr/bin/systemctl" },
+            commandRunner,
+        });
+
+        expect(install.ok).toBe(true);
+        expect(install.installed).toBe(true);
+        expect(install.serviceOwner).toEqual(expect.objectContaining({ ownerId: install.ownerId }));
+        expect(commandRunner).toHaveBeenCalledTimes(2);
+        const definitionPath = install.service.definitionPath || "";
+        expect(readFileSync(definitionPath, "utf8")).toContain("ExecStart=");
+        expect(readFileSync(definitionPath, "utf8")).toContain("/opt/ccc/dist/index.js");
+        expect(existsSync(join(homedir(), ".ccc/devices/broker/logs"))).toBe(true);
+
+        commandRunner.mockClear();
+        const uninstall = deviceBrokerService("uninstall", {
+            cwd: "/project/broker-service-install-test",
+            platform: "linux",
+            providerPaths: { systemctl: "/usr/bin/systemctl" },
+            commandRunner,
+        });
+
+        expect(uninstall.ok).toBe(true);
+        expect(uninstall.installed).toBe(false);
+        expect(uninstall.serviceOwner).toBeNull();
+        expect(existsSync(definitionPath)).toBe(false);
+        expect(commandRunner).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps service ownership isolated and preserves definitions when uninstall commands fail", () => {
+        const commandRunner = vi.fn(() => ({ mode: "exec", provider: "systemctl", executable: "/usr/bin/systemctl", args: [], status: 0, stdout: "", stderr: "" }));
+        const install = deviceBrokerService("install", {
+            cwd: "/project/broker-service-owner-a",
+            platform: "linux",
+            providerPaths: { systemctl: "/usr/bin/systemctl" },
+            commandRunner,
+            ownerId: "aaaaaaaaaaaaaaaa",
+        });
+        expect(install.ok).toBe(true);
+        const definitionPath = install.service.definitionPath || "";
+
+        const foreignStart = deviceBrokerService("start", {
+            cwd: "/project/broker-service-owner-b",
+            platform: "linux",
+            providerPaths: { systemctl: "/usr/bin/systemctl" },
+            commandRunner,
+            ownerId: "bbbbbbbbbbbbbbbb",
+        });
+        expect(foreignStart.ok).toBe(false);
+        expect(foreignStart.error).toBe("service-manager-owned-by-another-owner");
+        expect(foreignStart.serviceOwner).toEqual(expect.objectContaining({ ownerId: "aaaaaaaaaaaaaaaa" }));
+
+        commandRunner.mockImplementationOnce(() => ({ mode: "exec", provider: "systemctl", executable: "/usr/bin/systemctl", args: [], status: 1, stdout: "", stderr: "failed" }));
+        const failedUninstall = deviceBrokerService("uninstall", {
+            cwd: "/project/broker-service-owner-a",
+            platform: "linux",
+            providerPaths: { systemctl: "/usr/bin/systemctl" },
+            commandRunner,
+            ownerId: "aaaaaaaaaaaaaaaa",
+        });
+        expect(failedUninstall.ok).toBe(false);
+        expect(failedUninstall.error).toBe("service-manager-command-failed");
+        expect(existsSync(definitionPath)).toBe(true);
+        expect(failedUninstall.serviceOwner).toEqual(expect.objectContaining({ ownerId: "aaaaaaaaaaaaaaaa" }));
+    });
+
+    it("plans macOS launchd and Windows scheduled-task broker service actions", () => {
+        const mac = deviceBrokerService("start", {
+            cwd: "/project/broker-service-macos-test",
+            platform: "darwin",
+            cliPath: "/opt/ccc/dist/index.js",
+            providerPaths: { launchctl: "/bin/launchctl" },
+            dryRun: true,
+        });
+        expect(mac.ok).toBe(true);
+        expect(mac.service.manager).toBe("launchd-user");
+        expect(mac.service.definitionPath).toContain("Library/LaunchAgents/com.ccc.device-broker.plist");
+        expect(mac.service.commands[0].args).toEqual(["kickstart", "-k", expect.stringContaining("/com.ccc.device-broker")]);
+
+        const win = deviceBrokerService("install", {
+            cwd: "C:\\project\\broker-service-windows-test",
+            platform: "win32",
+            cliPath: "C:\\Program Files\\CCC\\dist\\index.js",
+            providerPaths: { "powershell.exe": "powershell.exe" },
+            dryRun: true,
+        });
+        expect(win.ok).toBe(true);
+        expect(win.service.manager).toBe("scheduled-task");
+        expect(win.service.definitionPath).toBeNull();
+        const script = win.service.commands[0].args?.join(" ") || "";
+        expect(script).toContain("Register-ScheduledTask");
+        expect(script).toContain("CCC Device Broker");
+        expect(script).toContain('"C:\\Program Files\\CCC\\dist\\index.js"');
+    });
+
+    it("reports unsupported service-manager diagnostics and formats CLI output", () => {
+        const unsupported = deviceBrokerService("status", {
+            cwd: "/project/broker-service-unsupported-test",
+            platform: "freebsd",
+        });
+        expect(unsupported.ok).toBe(false);
+        expect(unsupported.error).toBe("service-manager-unsupported");
+        expect(formatDeviceBrokerService(unsupported)).toContain("unsupported host platform");
+
+        expect(parseBrokerServiceArgs(["install", "--dry-run", "--host", "0.0.0.0", "--port", "19003"])).toEqual({
+            action: "install",
+            host: "0.0.0.0",
+            port: 19003,
+            dryRun: true,
+        });
     });
 
     it("rejects unknown broker CLI subcommands", () => {

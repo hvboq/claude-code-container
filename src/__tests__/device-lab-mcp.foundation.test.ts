@@ -26,6 +26,7 @@ describe("device-lab MCP foundation and definitions", () => {
         expect(names).toContain("device_backends");
         expect(names).toContain("device_broker_status");
         expect(names).toContain("device_broker_shutdown");
+        expect(names).toContain("device_broker_service");
         expect(names).toContain("device_broker_rpc");
         expect(names).toContain("device_broker_lease");
         expect(names).toContain("device_broker_attach");
@@ -126,6 +127,17 @@ describe("device-lab MCP foundation and definitions", () => {
         const brokerShutdownTool = result.tools.find((tool) => tool.name === "device_broker_shutdown");
         expect(brokerShutdownTool?.inputSchema).toEqual(expect.objectContaining({
             properties: expect.objectContaining({ force: expect.objectContaining({ type: "boolean" }) }),
+        }));
+        const brokerServiceTool = result.tools.find((tool) => tool.name === "device_broker_service");
+        expect(brokerServiceTool?.inputSchema).toEqual(expect.objectContaining({
+            required: [],
+            properties: expect.objectContaining({
+                action: expect.objectContaining({ enum: ["status", "install", "uninstall", "start", "stop"] }),
+                dryRun: expect.objectContaining({ type: "boolean" }),
+                hostCandidates: expect.objectContaining({ maxItems: 8 }),
+                timeoutMs: expect.objectContaining({ maximum: 2000 }),
+                autolaunch: expect.objectContaining({ type: "boolean" }),
+            }),
         }));
         const brokerRpcTool = result.tools.find((tool) => tool.name === "device_broker_rpc");
         expect(brokerRpcTool?.inputSchema).toEqual(expect.objectContaining({

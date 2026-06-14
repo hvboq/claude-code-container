@@ -3,7 +3,7 @@ import { spawn, spawnSync } from "child_process";
 import { accessSync, chmodSync, closeSync, constants as fsConstants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "http";
 import { homedir, hostname } from "os";
-import { join } from "path";
+import { delimiter, dirname, join } from "path";
 
 export const DEVICE_BROKER_DEFAULT_HOST = "127.0.0.1";
 export const DEVICE_BROKER_DEFAULT_PORT = 17373;
@@ -34,6 +34,7 @@ const DEVICE_BROKER_STATE_BACKENDS = new Map([...DEVICE_BROKER_COMMAND_BACKENDS]
 const DEVICE_BROKER_LIFECYCLE_COMMANDS = new Set(["device_status", "device_start", "device_stop", "device_delete"]);
 const LIFECYCLE_METHOD_RE = /^(device|mobile)\./;
 const DEVICE_BROKER_TOOL_METHODS = new Set(["device_inventory", "device_record_video_status"]);
+const DEVICE_BROKER_SERVICE_ACTIONS = new Set(["status", "install", "uninstall", "start", "stop"]);
 const DEVICE_BROKER_RECORDING_PROVIDERS = new Map([
     ["android", "adb-screenrecord"],
     ["ios", "simctl-recordVideo"],
@@ -50,6 +51,8 @@ export interface DeviceBrokerOptions {
     providerPaths?: Record<string, string>;
     commandTimeoutMs?: number;
     commandRunner?: ProviderCommandRunner;
+    platform?: NodeJS.Platform;
+    cliPath?: string;
 }
 
 type BrokerRpcResult = { status: number; payload: unknown };
@@ -134,6 +137,25 @@ type ProviderCommandResult = {
     timedOut?: boolean;
 };
 type ProviderCommandRunner = (command: ProviderCommand, options: { timeoutMs: number; outputLimit: number }) => ProviderCommandResult;
+type ServiceAction = "status" | "install" | "uninstall" | "start" | "stop";
+type ServicePlan = {
+    supported: boolean;
+    platform: NodeJS.Platform;
+    manager: string;
+    serviceName: string;
+    definitionPath: string | null;
+    command: string[];
+    diagnostics: string[];
+    files: { path: string; content: string }[];
+    commands: ProviderCommand[];
+};
+type ServiceOwnerRecord = {
+    ownerId: string;
+    serviceName: string;
+    manager: string;
+    installedAt: string;
+    updatedAt: string;
+};
 
 function brokerRoot(): string {
     return join(homedir(), ".ccc/devices");
@@ -194,6 +216,8 @@ function normalizeBrokerOptions(options: DeviceBrokerOptions = {}) {
         providerPaths: options.providerPaths || {},
         commandTimeoutMs,
         commandRunner: options.commandRunner || defaultProviderCommandRunner,
+        platform: options.platform || process.platform,
+        cliPath: options.cliPath || process.argv[1] || "ccc",
     };
 }
 
@@ -201,6 +225,8 @@ export function deviceBrokerStatus(options: DeviceBrokerOptions = {}) {
     const normalized = normalizeBrokerOptions(options);
     const ownerId = options.ownerId || deviceBrokerOwnerId(normalized.cwd);
     const root = brokerRoot();
+    const service = deviceBrokerServicePlan(normalized);
+    const serviceOwner = readServiceOwner();
     return {
         name: DEVICE_BROKER_NAME,
         host: normalized.host,
@@ -218,6 +244,18 @@ export function deviceBrokerStatus(options: DeviceBrokerOptions = {}) {
             brokerRoot: join(root, "broker"),
             locksRoot: join(root, "broker", "locks"),
             logsRoot: join(root, "broker", "logs"),
+        },
+        serviceManager: {
+            supported: service.supported,
+            platform: service.platform,
+            manager: service.manager,
+            serviceName: service.serviceName,
+            definitionPath: service.definitionPath,
+            command: service.command,
+            diagnostics: service.diagnostics,
+            owner: serviceOwner,
+            ownedByCurrentOwner: serviceOwner?.ownerId === ownerId,
+            actions: [...DEVICE_BROKER_SERVICE_ACTIONS],
         },
         implemented: [
             "http-health",
@@ -238,11 +276,411 @@ export function deviceBrokerStatus(options: DeviceBrokerOptions = {}) {
             "owner-state-path-reporting",
             "zero-config-default-port",
             "secret-backed-owner-token-auth",
+            "host-service-manager-diagnostics",
+            "host-service-manager-explicit-actions",
         ],
         deferred: [
             "mutating-non-lifecycle-device-tool-routing",
-            "permanent-service-manager-supervision",
         ],
+    };
+}
+
+function serviceNameForPlatform(platform: NodeJS.Platform): string {
+    if (platform === "darwin") return "com.ccc.device-broker";
+    if (platform === "win32") return "CCC Device Broker";
+    return "ccc-device-broker";
+}
+
+function serviceCommand(normalized: ReturnType<typeof normalizeBrokerOptions>): string[] {
+    return [
+        process.execPath,
+        normalized.cliPath,
+        "devices",
+        "broker",
+        "serve",
+        "--host",
+        normalized.host,
+        "--port",
+        String(normalized.port),
+    ];
+}
+
+function serviceLogPath(name: "out" | "err"): string {
+    return join(brokerRoot(), "broker", "logs", `service.${name}.log`);
+}
+
+function serviceOwnerFile(): string {
+    return join(brokerRoot(), "broker", "service", "owner.json");
+}
+
+function readServiceOwner(): ServiceOwnerRecord | null {
+    try {
+        if (!existsSync(serviceOwnerFile())) return null;
+        const parsed = JSON.parse(readFileSync(serviceOwnerFile(), "utf8")) as Partial<ServiceOwnerRecord>;
+        if (
+            typeof parsed.ownerId === "string"
+            && /^[a-f0-9]{16}$/.test(parsed.ownerId)
+            && typeof parsed.serviceName === "string"
+            && typeof parsed.manager === "string"
+        ) {
+            return {
+                ownerId: parsed.ownerId,
+                serviceName: parsed.serviceName,
+                manager: parsed.manager,
+                installedAt: typeof parsed.installedAt === "string" ? parsed.installedAt : new Date(0).toISOString(),
+                updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : new Date(0).toISOString(),
+            };
+        }
+    } catch {
+        // Invalid service owner metadata is treated as absent.
+    }
+    return null;
+}
+
+function writeServiceOwner(ownerId: string, plan: ServicePlan): ServiceOwnerRecord {
+    const existing = readServiceOwner();
+    const now = new Date().toISOString();
+    const record = {
+        ownerId,
+        serviceName: plan.serviceName,
+        manager: plan.manager,
+        installedAt: existing?.ownerId === ownerId ? existing.installedAt : now,
+        updatedAt: now,
+    };
+    mkdirSync(dirname(serviceOwnerFile()), { recursive: true });
+    writeFileSync(serviceOwnerFile(), JSON.stringify(record, null, 2), { mode: 0o600 });
+    try { chmodSync(serviceOwnerFile(), 0o600); } catch { /* best effort on non-POSIX filesystems */ }
+    return record;
+}
+
+function removeServiceOwner(ownerId: string): void {
+    const existing = readServiceOwner();
+    if (existing && existing.ownerId !== ownerId) return;
+    try { unlinkSync(serviceOwnerFile()); } catch { /* already absent */ }
+}
+
+function xmlEscape(value: string): string {
+    return value
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&apos;");
+}
+
+function systemdQuote(value: string): string {
+    return `"${value.replace(/\\/g, "\\\\").replace(/"/g, "\\\"")}"`;
+}
+
+function psQuote(value: string): string {
+    return `'${value.replace(/'/g, "''")}'`;
+}
+
+function windowsArgQuote(value: string): string {
+    return `"${value.replace(/"/g, "\\\"")}"`;
+}
+
+function providerExecutable(name: string, normalized: ReturnType<typeof normalizeBrokerOptions>): string | null {
+    const injected = normalized.providerPaths[name];
+    if (injected) return injected;
+    return executableExists(name) ? name : null;
+}
+
+function serviceProviderCommand(provider: string, executable: string | null, args: string[]): ProviderCommand {
+    if (!executable) return { mode: "noop", provider, reason: `${provider} unavailable` };
+    return { mode: "exec", provider, executable, args };
+}
+
+function linuxServicePlan(normalized: ReturnType<typeof normalizeBrokerOptions>): ServicePlan {
+    const executable = providerExecutable("systemctl", normalized);
+    const serviceName = `${serviceNameForPlatform("linux")}.service`;
+    const definitionPath = join(homedir(), ".config", "systemd", "user", serviceName);
+    const command = serviceCommand(normalized);
+    const content = [
+        "[Unit]",
+        "Description=CCC Device Broker",
+        "Documentation=https://github.com/anthropics/claude-code",
+        "",
+        "[Service]",
+        "Type=simple",
+        `WorkingDirectory=${systemdQuote(normalized.cwd)}`,
+        `ExecStart=${command.map(systemdQuote).join(" ")}`,
+        "Restart=on-failure",
+        "RestartSec=2",
+        `StandardOutput=append:${serviceLogPath("out")}`,
+        `StandardError=append:${serviceLogPath("err")}`,
+        "",
+        "[Install]",
+        "WantedBy=default.target",
+        "",
+    ].join("\n");
+    return {
+        supported: Boolean(executable),
+        platform: "linux",
+        manager: "systemd-user",
+        serviceName,
+        definitionPath,
+        command,
+        diagnostics: executable ? [] : ["systemctl not found; user systemd service management is unavailable"],
+        files: [{ path: definitionPath, content }],
+        commands: [],
+    };
+}
+
+function macosServicePlan(normalized: ReturnType<typeof normalizeBrokerOptions>): ServicePlan {
+    const executable = providerExecutable("launchctl", normalized);
+    const label = serviceNameForPlatform("darwin");
+    const definitionPath = join(homedir(), "Library", "LaunchAgents", `${label}.plist`);
+    const command = serviceCommand(normalized);
+    const array = command.map((arg) => `        <string>${xmlEscape(arg)}</string>`).join("\n");
+    const content = [
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">",
+        "<plist version=\"1.0\">",
+        "<dict>",
+        "    <key>Label</key>",
+        `    <string>${xmlEscape(label)}</string>`,
+        "    <key>ProgramArguments</key>",
+        "    <array>",
+        array,
+        "    </array>",
+        "    <key>WorkingDirectory</key>",
+        `    <string>${xmlEscape(normalized.cwd)}</string>`,
+        "    <key>RunAtLoad</key>",
+        "    <false/>",
+        "    <key>KeepAlive</key>",
+        "    <false/>",
+        "    <key>StandardOutPath</key>",
+        `    <string>${xmlEscape(serviceLogPath("out"))}</string>`,
+        "    <key>StandardErrorPath</key>",
+        `    <string>${xmlEscape(serviceLogPath("err"))}</string>`,
+        "</dict>",
+        "</plist>",
+        "",
+    ].join("\n");
+    return {
+        supported: Boolean(executable),
+        platform: "darwin",
+        manager: "launchd-user",
+        serviceName: label,
+        definitionPath,
+        command,
+        diagnostics: executable ? [] : ["launchctl not found; launchd service management is unavailable"],
+        files: [{ path: definitionPath, content }],
+        commands: [],
+    };
+}
+
+function windowsServicePlan(normalized: ReturnType<typeof normalizeBrokerOptions>): ServicePlan {
+    const executable = providerExecutable("powershell.exe", normalized) || providerExecutable("pwsh", normalized) || providerExecutable("powershell", normalized);
+    const serviceName = serviceNameForPlatform("win32");
+    const command = serviceCommand(normalized);
+    return {
+        supported: Boolean(executable),
+        platform: "win32",
+        manager: "scheduled-task",
+        serviceName,
+        definitionPath: null,
+        command,
+        diagnostics: executable ? [] : ["PowerShell not found; Windows scheduled task service management is unavailable"],
+        files: [],
+        commands: [],
+    };
+}
+
+function unsupportedServicePlan(normalized: ReturnType<typeof normalizeBrokerOptions>): ServicePlan {
+    const platform = normalized.platform;
+    return {
+        supported: false,
+        platform,
+        manager: "unsupported",
+        serviceName: serviceNameForPlatform(platform),
+        definitionPath: null,
+        command: serviceCommand(normalized),
+        diagnostics: [`unsupported host platform for broker service management: ${platform}`],
+        files: [],
+        commands: [],
+    };
+}
+
+function deviceBrokerServicePlan(normalized: ReturnType<typeof normalizeBrokerOptions>): ServicePlan {
+    if (normalized.platform === "darwin") return macosServicePlan(normalized);
+    if (normalized.platform === "win32") return windowsServicePlan(normalized);
+    if (normalized.platform === "linux") return linuxServicePlan(normalized);
+    return unsupportedServicePlan(normalized);
+}
+
+function serviceCommandsFor(action: ServiceAction, plan: ServicePlan, normalized: ReturnType<typeof normalizeBrokerOptions>): ProviderCommand[] {
+    if (!plan.supported) return [];
+    if (plan.platform === "linux") {
+        const executable = providerExecutable("systemctl", normalized);
+        if (action === "status") return [
+            serviceProviderCommand("systemctl", executable, ["--user", "is-active", plan.serviceName]),
+            serviceProviderCommand("systemctl", executable, ["--user", "is-enabled", plan.serviceName]),
+        ];
+        if (action === "install") return [
+            serviceProviderCommand("systemctl", executable, ["--user", "daemon-reload"]),
+            serviceProviderCommand("systemctl", executable, ["--user", "enable", plan.serviceName]),
+        ];
+        if (action === "uninstall") return [
+            serviceProviderCommand("systemctl", executable, ["--user", "disable", "--now", plan.serviceName]),
+            serviceProviderCommand("systemctl", executable, ["--user", "daemon-reload"]),
+        ];
+        return [serviceProviderCommand("systemctl", executable, ["--user", action, plan.serviceName])];
+    }
+    if (plan.platform === "darwin") {
+        const executable = providerExecutable("launchctl", normalized);
+        const domain = `gui/${typeof process.getuid === "function" ? process.getuid() : 0}`;
+        const target = `${domain}/${plan.serviceName}`;
+        if (action === "status") return [serviceProviderCommand("launchctl", executable, ["print", target])];
+        if (action === "install") return [
+            serviceProviderCommand("launchctl", executable, ["bootstrap", domain, plan.definitionPath || ""]),
+            serviceProviderCommand("launchctl", executable, ["enable", target]),
+        ];
+        if (action === "uninstall") return [serviceProviderCommand("launchctl", executable, ["bootout", target])];
+        if (action === "start") return [serviceProviderCommand("launchctl", executable, ["kickstart", "-k", target])];
+        return [serviceProviderCommand("launchctl", executable, ["kill", "TERM", target])];
+    }
+    if (plan.platform === "win32") {
+        const executable = providerExecutable("powershell.exe", normalized) || providerExecutable("pwsh", normalized) || providerExecutable("powershell", normalized);
+        const task = psQuote(plan.serviceName);
+        const node = psQuote(plan.command[0]);
+        const nodeArgs = psQuote(plan.command.slice(1).map(windowsArgQuote).join(" "));
+        const cwd = psQuote(normalized.cwd);
+        const actionScript = `$action = New-ScheduledTaskAction -Execute ${node} -Argument ${nodeArgs} -WorkingDirectory ${cwd}; Register-ScheduledTask -TaskName ${task} -Action $action -Description 'CCC Device Broker' -Force | Out-Null`;
+        const scripts: Record<ServiceAction, string> = {
+            status: `Get-ScheduledTask -TaskName ${task} | Select-Object TaskName,State | ConvertTo-Json -Compress`,
+            install: actionScript,
+            uninstall: `Unregister-ScheduledTask -TaskName ${task} -Confirm:$false`,
+            start: `Start-ScheduledTask -TaskName ${task}`,
+            stop: `Stop-ScheduledTask -TaskName ${task}`,
+        };
+        return [serviceProviderCommand("powershell", executable, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", scripts[action]])];
+    }
+    return [];
+}
+
+export function deviceBrokerService(action: string = "status", options: DeviceBrokerOptions & { dryRun?: boolean } = {}) {
+    const normalized = normalizeBrokerOptions(options);
+    const ownerId = options.ownerId || deviceBrokerOwnerId(normalized.cwd);
+    const requested = DEVICE_BROKER_SERVICE_ACTIONS.has(action) ? action as ServiceAction : null;
+    if (!requested) {
+        return {
+            ok: false,
+            error: "invalid-service-action",
+            action,
+            allowed: [...DEVICE_BROKER_SERVICE_ACTIONS],
+        };
+    }
+    const plan = deviceBrokerServicePlan(normalized);
+    const commands = serviceCommandsFor(requested, plan, normalized);
+    const dryRun = options.dryRun === true;
+    const serviceOwner = readServiceOwner();
+    const ownedByCurrentOwner = serviceOwner?.ownerId === ownerId;
+    const mutating = requested !== "status";
+    const installedBefore = plan.definitionPath ? existsSync(plan.definitionPath) : serviceOwner ? true : null;
+    if (!plan.supported) {
+        return {
+            ok: false,
+            ownerId,
+            action: requested,
+            dryRun,
+            service: { ...plan, commands },
+            serviceOwner,
+            ownedByCurrentOwner,
+            installed: installedBefore,
+            running: null,
+            results: [],
+            changed: false,
+            error: "service-manager-unsupported",
+            diagnostics: plan.diagnostics,
+        };
+    }
+    if (dryRun) {
+        return {
+            ok: true,
+            ownerId,
+            action: requested,
+            dryRun,
+            service: { ...plan, commands },
+            serviceOwner,
+            ownedByCurrentOwner,
+            installed: installedBefore,
+            running: null,
+            results: [],
+            changed: false,
+            diagnostics: plan.diagnostics,
+        };
+    }
+    if (mutating && serviceOwner && !ownedByCurrentOwner) {
+        return {
+            ok: false,
+            ownerId,
+            action: requested,
+            dryRun,
+            service: { ...plan, commands },
+            serviceOwner,
+            ownedByCurrentOwner,
+            installed: installedBefore,
+            running: null,
+            results: [],
+            changed: false,
+            error: "service-manager-owned-by-another-owner",
+            diagnostics: [`service manager is owned by ${serviceOwner.ownerId}`],
+        };
+    }
+    if (mutating && requested !== "install" && !serviceOwner) {
+        return {
+            ok: false,
+            ownerId,
+            action: requested,
+            dryRun,
+            service: { ...plan, commands },
+            serviceOwner,
+            ownedByCurrentOwner,
+            installed: installedBefore,
+            running: null,
+            results: [],
+            changed: false,
+            error: "service-manager-owner-missing",
+            diagnostics: ["service manager has not been installed through CCC for this owner"],
+        };
+    }
+    if (requested === "install") {
+        mkdirSync(dirname(serviceLogPath("out")), { recursive: true });
+        for (const file of plan.files) {
+            mkdirSync(dirname(file.path), { recursive: true });
+            writeFileSync(file.path, file.content);
+        }
+        writeServiceOwner(ownerId, plan);
+    }
+    const results = commands.map((command) => normalized.commandRunner(command, {
+        timeoutMs: normalized.commandTimeoutMs,
+        outputLimit: DEVICE_BROKER_COMMAND_OUTPUT_LIMIT,
+    }));
+    const ok = requested === "status" ? true : results.every(commandSucceeded);
+    if (ok && requested === "uninstall" && plan.definitionPath) {
+        try { unlinkSync(plan.definitionPath); } catch { /* Already absent or not removable; command result carries manager diagnostics. */ }
+    }
+    if (ok && requested === "uninstall") removeServiceOwner(ownerId);
+    const serviceOwnerAfter = readServiceOwner();
+    const installedAfter = plan.definitionPath ? existsSync(plan.definitionPath) : serviceOwnerAfter ? true : null;
+    const running = requested === "status" && results.length > 0 ? commandSucceeded(results[0]) : null;
+    return {
+        ok,
+        ownerId,
+        action: requested,
+        dryRun,
+        service: { ...plan, commands },
+        serviceOwner: serviceOwnerAfter,
+        ownedByCurrentOwner: serviceOwnerAfter?.ownerId === ownerId,
+        installed: installedAfter,
+        installedBefore,
+        running,
+        results,
+        changed: requested === "install" ? installedAfter === true : requested === "uninstall" ? Boolean(installedBefore) && !installedAfter : results.some(commandSucceeded),
+        diagnostics: plan.diagnostics,
+        ...(ok ? {} : { error: "service-manager-command-failed" }),
     };
 }
 
@@ -1349,7 +1787,7 @@ function truncateOutput(value: unknown, limit: number) {
 }
 
 function executableExists(executable: string) {
-    if (executable.includes("/")) {
+    if (executable.includes("/") || executable.includes("\\")) {
         try {
             accessSync(executable, fsConstants.X_OK);
             return true;
@@ -1357,12 +1795,17 @@ function executableExists(executable: string) {
             return false;
         }
     }
-    for (const pathEntry of (process.env.PATH || "").split(":").filter(Boolean)) {
-        try {
-            accessSync(join(pathEntry, executable), fsConstants.X_OK);
-            return true;
-        } catch {
-            // Continue PATH lookup without invoking a shell.
+    const extensions = process.platform === "win32" && !/\.[^\\/]+$/.test(executable)
+        ? (process.env.PATHEXT || ".EXE;.CMD;.BAT;.COM").split(";").filter(Boolean)
+        : [""];
+    for (const pathEntry of (process.env.PATH || "").split(delimiter).filter(Boolean)) {
+        for (const extension of extensions) {
+            try {
+                accessSync(join(pathEntry, `${executable}${extension}`), fsConstants.X_OK);
+                return true;
+            } catch {
+                // Continue PATH lookup without invoking a shell.
+            }
         }
     }
     return false;
@@ -2131,6 +2574,26 @@ async function handleBrokerRpc(ownerId: string, body: unknown, normalized: Retur
     if (method === "broker.status") {
         return { status: 200, payload: { ok: true, result: deviceBrokerStatus({ ...normalized, startedAt, ownerId }) } };
     }
+    if (method === "broker.service.manager") {
+        const params = rpc.params && typeof rpc.params === "object" && !Array.isArray(rpc.params) ? rpc.params as { action?: unknown; dryRun?: unknown; host?: unknown; port?: unknown } : {};
+        const action = typeof params.action === "string" ? params.action : "status";
+        const result = deviceBrokerService(action, {
+            ...normalized,
+            host: typeof params.host === "string" ? params.host : normalized.host,
+            port: typeof params.port === "number" ? params.port : normalized.port,
+            dryRun: params.dryRun === true,
+            ownerId,
+        });
+        const error = "error" in result ? result.error : "";
+        const status = result.ok
+            ? 200
+            : error === "service-manager-unsupported"
+                ? 501
+                : error === "service-manager-owned-by-another-owner"
+                    ? 403
+                    : 400;
+        return { status, payload: { ok: result.ok, ...(result.ok ? {} : { error: "service-manager-failed" }), result } };
+    }
     if (method === "broker.inventory") {
         return { status: 200, payload: { ok: true, result: ownerInventory(ownerId) } };
     }
@@ -2242,6 +2705,7 @@ export function formatDeviceBrokerStatus(options: DeviceBrokerOptions = {}): str
         `owner: ${status.ownerId}`,
         `state: ${status.state.root}`,
         `startup: ${status.startupPolicy}`,
+        `service: ${status.serviceManager.manager} (${status.serviceManager.supported ? "available" : "unavailable"})`,
         `implemented: ${status.implemented.join(", ")}`,
         `deferred: ${status.deferred.join(", ")}`,
     ];
@@ -2261,6 +2725,66 @@ export function parseBrokerServeArgs(args: string[]): { host: string; port: numb
         }
     }
     return { host, port: Number.isInteger(port) ? port : DEVICE_BROKER_DEFAULT_PORT };
+}
+
+export function parseBrokerServiceArgs(args: string[]): { action: string; host: string; port: number; dryRun: boolean } {
+    let action = "status";
+    let host = DEVICE_BROKER_DEFAULT_HOST;
+    let port = DEVICE_BROKER_DEFAULT_PORT;
+    let dryRun = false;
+    let actionSeen = false;
+    for (let i = 0; i < args.length; i += 1) {
+        if (args[i] === "--dry-run" || args[i] === "--plan") {
+            dryRun = true;
+        } else if (args[i] === "--host" && args[i + 1]) {
+            host = args[i + 1];
+            i += 1;
+        } else if (args[i] === "--port" && args[i + 1]) {
+            port = Number(args[i + 1]);
+            i += 1;
+        } else if (!args[i].startsWith("--") && !actionSeen) {
+            action = args[i];
+            actionSeen = true;
+        }
+    }
+    return { action, host, port: Number.isInteger(port) ? port : DEVICE_BROKER_DEFAULT_PORT, dryRun };
+}
+
+export function formatDeviceBrokerService(result: ReturnType<typeof deviceBrokerService>): string {
+    const service = "service" in result ? result.service : null;
+    const lines = [
+        "=== CCC Device Broker Service ===",
+        "",
+        `action: ${"action" in result ? result.action : "unknown"}`,
+        `ok: ${result.ok}`,
+    ];
+    if ("error" in result && result.error) lines.push(`error: ${result.error}`);
+    if (service) {
+        lines.push(`platform: ${service.platform}`);
+        lines.push(`manager: ${service.manager}`);
+        lines.push(`supported: ${service.supported}`);
+        lines.push(`service: ${service.serviceName}`);
+        lines.push(`definition: ${service.definitionPath || "(manager-owned)"}`);
+        lines.push(`command: ${service.command.join(" ")}`);
+    }
+    if ("serviceOwner" in result) lines.push(`owner: ${result.serviceOwner?.ownerId || "(none)"}`);
+    if ("ownedByCurrentOwner" in result) lines.push(`ownedByCurrentOwner: ${result.ownedByCurrentOwner}`);
+    if ("dryRun" in result) lines.push(`dryRun: ${result.dryRun}`);
+    if ("installed" in result) lines.push(`installed: ${result.installed ?? "unknown"}`);
+    if ("running" in result) lines.push(`running: ${result.running ?? "unknown"}`);
+    const diagnostics = "diagnostics" in result && Array.isArray(result.diagnostics) ? result.diagnostics : [];
+    for (const diagnostic of diagnostics) lines.push(`diagnostic: ${diagnostic}`);
+    const commands = service?.commands || [];
+    if (commands.length > 0) {
+        lines.push("commands:");
+        for (const command of commands) lines.push(`  ${command.provider}: ${command.executable || "(missing)"} ${(command.args || []).join(" ")}`.trimEnd());
+    }
+    const results = "results" in result && Array.isArray(result.results) ? result.results : [];
+    if (results.length > 0) {
+        lines.push("results:");
+        for (const command of results) lines.push(`  ${command.provider}: status=${command.status ?? "null"}${command.error ? ` error=${command.error}` : ""}`);
+    }
+    return `${lines.join("\n")}\n`;
 }
 
 export function startDeviceBrokerServe(
@@ -2286,6 +2810,12 @@ export function deviceBrokerCli(args: string[], cwd = process.cwd()): number {
     if (command === "serve") {
         return startDeviceBrokerServe(args.slice(1), cwd);
     }
-    console.error("Usage: ccc devices broker <status|serve> [--host HOST] [--port PORT]");
+    if (command === "service") {
+        const parsed = parseBrokerServiceArgs(args.slice(1));
+        const result = deviceBrokerService(parsed.action, { cwd, host: parsed.host, port: parsed.port, dryRun: parsed.dryRun });
+        (result.ok ? console.log : console.error)(formatDeviceBrokerService(result));
+        return result.ok ? 0 : 1;
+    }
+    console.error("Usage: ccc devices broker <status|serve|service> [--host HOST] [--port PORT]");
     return 1;
 }

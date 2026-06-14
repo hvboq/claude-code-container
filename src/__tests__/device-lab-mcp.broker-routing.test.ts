@@ -75,6 +75,66 @@ describe("device-lab MCP broker routing", () => {
         }
     });
 
+    it("routes broker service-manager actions through the dedicated MCP tool", { timeout: TIMEOUT }, async () => {
+        const commandRunner = vi.fn(() => ({ mode: "exec", provider: "systemctl", executable: "/usr/bin/systemctl", args: [], status: 0, stdout: "ok\n", stderr: "" }));
+        const server = createDeviceBrokerServer({
+            cwd: repoRoot,
+            host: "127.0.0.1",
+            port: 0,
+            platform: "linux",
+            providerPaths: { systemctl: "/usr/bin/systemctl" },
+            commandRunner,
+        });
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        const address = server.address() as AddressInfo;
+        try {
+            const install = await client.callTool({
+                name: "device_broker_service",
+                arguments: {
+                    action: "install",
+                    hostCandidates: ["127.0.0.1"],
+                    port: address.port,
+                    timeoutMs: 500,
+                },
+            });
+            expect(install.isError).not.toBe(true);
+            expect(JSON.parse(((install.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
+                ok: true,
+                method: "broker.service.manager",
+                result: expect.objectContaining({ ok: true, action: "install" }),
+            }));
+
+            const result = await client.callTool({
+                name: "device_broker_service",
+                arguments: {
+                    action: "start",
+                    hostCandidates: ["127.0.0.1"],
+                    port: address.port,
+                    timeoutMs: 500,
+                },
+            });
+            expect(result.isError).not.toBe(true);
+            const payload = JSON.parse(((result.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
+                ok: boolean;
+                method: string;
+                result: { ok: boolean; action: string; service: { manager: string; serviceName: string } };
+            };
+            expect(payload.ok).toBe(true);
+            expect(payload.method).toBe("broker.service.manager");
+            expect(payload.result).toEqual(expect.objectContaining({
+                ok: true,
+                action: "start",
+                service: expect.objectContaining({
+                    manager: "systemd-user",
+                    serviceName: "ccc-device-broker.service",
+                }),
+            }));
+            expect(commandRunner).toHaveBeenCalledTimes(3);
+        } finally {
+            await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+        }
+    });
+
     it("reports broker RPC failures as structured diagnostics without starting a broker", { timeout: TIMEOUT }, async () => {
         const unavailable = await client.callTool({
             name: "device_broker_rpc",

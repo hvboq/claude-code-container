@@ -7,7 +7,7 @@ import { handleIosTool, iosBackend, listIosDevices } from "./backends/ios-simula
 import { handleIosRealTool, iosRealBackend, listIosRealDevices } from "./backends/ios-device.mjs";
 import { handleMacosTool, listMacosDevices, macosBackend } from "./backends/macos-vm.mjs";
 import { handleWindowsTool, listWindowsDevices, windowsBackend } from "./backends/windows-sandbox.mjs";
-import { brokerAppium, brokerCommand, brokerDeviceTool, brokerLease, brokerPhysical, brokerRpc, brokerShutdown, brokerStatus, implicitBrokerProbeOptions } from "./broker.mjs";
+import { brokerAppium, brokerCommand, brokerDeviceTool, brokerLease, brokerPhysical, brokerRpc, brokerService, brokerShutdown, brokerStatus, implicitBrokerProbeOptions } from "./broker.mjs";
 import { ownerId } from "./context.mjs";
 import { currentDisplayTarget, handleDisplayTool, x11Available } from "./display/x11.mjs";
 import { jsonResult, textResult } from "./responses.mjs";
@@ -704,6 +704,9 @@ export async function startServer() {
 
                 case "device_broker_shutdown":
                     return jsonResult(await brokerShutdown(args));
+
+                case "device_broker_service":
+                    return jsonResult(await brokerService(args));
 
                 case "device_broker_rpc":
                     return jsonResult(await brokerRpc(args));

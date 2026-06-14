@@ -54,11 +54,19 @@ describe("device-lab host broker daemon", () => {
                 "bounded-appium-webdriver-request-proxy",
                 "high-level-mobile-broker-routing-compatible",
                 "http-readonly-device-tool-routing",
+                "host-service-manager-diagnostics",
+                "host-service-manager-explicit-actions",
             ]),
             deferred: expect.arrayContaining(["mutating-non-lifecycle-device-tool-routing"]),
         }));
+        expect(status.serviceManager).toEqual(expect.objectContaining({
+            actions: expect.arrayContaining(["status", "install", "uninstall", "start", "stop"]),
+            command: expect.arrayContaining(["devices", "broker", "serve"]),
+            serviceName: expect.any(String),
+        }));
         expect(status.deferred).not.toContain("full-provider-routing-parity");
         expect(status.deferred).not.toContain("strong-authentication-token-handshake");
+        expect(status.deferred).not.toContain("permanent-service-manager-supervision");
         expect(status.implemented).toContain("explicit-mcp-autolaunch-compatible");
         expect(status.ownerId).toMatch(/^[a-f0-9]{16}$/);
         expect(status.state.ownerRoot).toContain(status.ownerId);
@@ -85,6 +93,55 @@ describe("device-lab host broker daemon", () => {
         chmodSync(secretFile, 0o644);
         expect(deviceBrokerOwnerToken(ownerId)).toBe(token);
         expect(statSync(secretFile).mode & 0o777).toBe(0o600);
+    });
+
+    it("exposes service manager diagnostics through authenticated broker RPC", async () => {
+        const ownerId = "1111222233334444";
+        const commandRunner = vi.fn(() => ({
+            mode: "exec",
+            provider: "systemctl",
+            executable: "/usr/bin/systemctl",
+            args: ["--user", "is-active", "ccc-device-broker.service"],
+            status: 0,
+            stdout: "active\n",
+            stderr: "",
+        }));
+        const server = createDeviceBrokerServer({
+            cwd: "/project/broker-service-rpc-test",
+            host: "127.0.0.1",
+            port: 0,
+            platform: "linux",
+            providerPaths: { systemctl: "/usr/bin/systemctl" },
+            commandRunner,
+        });
+        try {
+            const baseUrl = await listen(server);
+            const response = await fetch(`${baseUrl}/v1/owners/${ownerId}/rpc`, {
+                method: "POST",
+                headers: ownerRpcHeaders(ownerId),
+                body: JSON.stringify({
+                    ownerId,
+                    method: "broker.service.manager",
+                    params: { action: "status" },
+                }),
+            });
+
+            expect(response.status).toBe(200);
+            const body = await response.json();
+            expect(body.ok).toBe(true);
+            expect(body.result).toEqual(expect.objectContaining({
+                ok: true,
+                action: "status",
+                running: true,
+                service: expect.objectContaining({
+                    manager: "systemd-user",
+                    serviceName: "ccc-device-broker.service",
+                }),
+            }));
+            expect(commandRunner).toHaveBeenCalledTimes(2);
+        } finally {
+            await close(server);
+        }
     });
 
     it("serves health, status, method errors, and 404 JSON", async () => {

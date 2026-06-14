@@ -982,6 +982,7 @@ CONTAINER MANAGEMENT:
     ccc devices prune       Remove stopped owner-scoped device definitions
     ccc devices broker status
     ccc devices broker serve [--host 127.0.0.1] [--port 17373]
+    ccc devices broker service <status|install|uninstall|start|stop> [--dry-run]
     ccc devices admin list --all
     ccc devices admin stop --all
     ccc devices admin prune
