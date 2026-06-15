@@ -1455,6 +1455,12 @@ Required hardening before treating the design as production-ready:
   `lab.reboot`, `lab.delete`, `lab.sync_workspace`, `lab.export_artifacts`,
   `lab.open_session`, and `lab.list_targets`. Keep VM/container/cloud provider
   details behind that contract, and keep device interaction in `device-lab-mcp`.
+- Add an opt-in CCC `lab-runner` container profile for hosts/runtimes that can
+  safely expose nested virtualization into a container. The default CCC agent
+  container must remain unprivileged. The lab-runner profile may mount `/dev/kvm`
+  and a durable lab state volume only when explicitly selected and supported,
+  and must report unsupported diagnostics rather than falling back to unsafe
+  host control.
 - Strengthen owner identity so it includes project path, profile, and worktree
   identity, not only host/cwd-derived values, and add collision tests for
   multiple containers from the same host.
