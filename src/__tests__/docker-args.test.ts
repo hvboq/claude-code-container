@@ -712,6 +712,22 @@ describe("buildDockerRunArgs — CCC_PROXY_ENABLED", () => {
     });
 });
 
+describe("buildDockerRunArgs — device-lab owner basis", () => {
+    it("omits owner basis env when not provided directly", () => {
+        const args = buildDockerRunArgs(makeOpts());
+        const envs = extractEnvVars(args);
+        expect(envs).not.toHaveProperty("CCC_DEVICE_LAB_OWNER_BASIS");
+    });
+
+    it("passes the canonical owner basis to in-container MCP processes", () => {
+        const args = buildDockerRunArgs(makeOpts({
+            deviceLabOwnerBasis: "ccc-project:/project/project-123",
+        }));
+        const envs = extractEnvVars(args);
+        expect(envs["CCC_DEVICE_LAB_OWNER_BASIS"]).toBe("ccc-project:/project/project-123");
+    });
+});
+
 describe("buildDockerRunArgs — lab-runner profile", () => {
     it("does not add lab-runner mounts, env, or devices by default", () => {
         const args = buildDockerRunArgs(makeOpts());

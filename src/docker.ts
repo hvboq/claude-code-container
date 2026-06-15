@@ -31,6 +31,7 @@ import {
     getRuntimeInfo,
 } from "./container-runtime.js";
 import { cleanupOwnerDevices } from "./device-lab-admin.js";
+import { DEVICE_LAB_OWNER_BASIS_ENV, deviceLabContainerName, deviceLabOwnerBasis } from "./device-lab-owner.js";
 import { getAllCredentialMounts } from "./tool-registry.js";
 import type { CredentialMount } from "./tool-registry.js";
 
@@ -52,6 +53,7 @@ export interface DockerRunArgsOptions {
     clipboardPortFile?: string;
     clipboardFilesHostDir?: string;
     labRunner?: LabRunnerRunConfig | null;
+    deviceLabOwnerBasis?: string;
     /**
      * Tells the in-container entrypoint to install the iptables NAT REDIRECT
      * and start ccc-proxy. Set on Docker Desktop / WSL2 / podman-machine
@@ -151,6 +153,9 @@ export function buildDockerRunArgs(opts: DockerRunArgsOptions): string[] {
     // mise checks this env var in-memory on each invocation and skips the
     // trust-file write path entirely.
     args.push("-e", `MISE_TRUSTED_CONFIG_PATHS=${opts.projectMountPath}`);
+    if (opts.deviceLabOwnerBasis) {
+        args.push("-e", `${DEVICE_LAB_OWNER_BASIS_ENV}=${opts.deviceLabOwnerBasis}`);
+    }
 
     if (opts.proxyEnabled) {
         args.push("-e", "CCC_PROXY_ENABLED=1");
@@ -268,9 +273,7 @@ function resolveHostSocketPath(): string {
 // === Container Name ===
 
 export function getContainerName(projectPath: string, profile?: string): string {
-    const base = `ccc-${getProjectId(projectPath)}`;
-    if (!profile) return base;
-    return `${base}--p--${profile}`;
+    return deviceLabContainerName(projectPath, profile);
 }
 
 // === Runtime Status Checks ===
@@ -624,9 +627,9 @@ function recreateContainer(containerName: string, reason: string, onRecreate?: (
 
 // === Container Lifecycle ===
 
-function cleanupDevicesBestEffort(projectPath: string): void {
+function cleanupDevicesBestEffort(projectPath: string, profile?: string): void {
     try {
-        cleanupOwnerDevices(projectPath);
+        cleanupOwnerDevices(projectPath, 5000, profile);
     } catch (err) {
         console.error(`[ccc] device cleanup failed before container stop: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -765,6 +768,7 @@ export function startProjectContainer(
         clipboardPortFile,
         clipboardFilesHostDir: CLIPBOARD_FILES_DIR,
         labRunner,
+        deviceLabOwnerBasis: deviceLabOwnerBasis(fullPath, profile),
         // CCC_DISABLE_PROXY is the escape hatch when the runtime-detect
         // heuristics get it wrong (exotic VPN/networking setups, mirrored
         // mode we failed to recognize, etc).
@@ -792,7 +796,7 @@ export function stopProjectContainer(projectPath: string, profile?: string): voi
         return;
     }
 
-    cleanupDevicesBestEffort(fullPath);
+    cleanupDevicesBestEffort(fullPath, profile);
     console.log("Stopping container...");
     spawnSync(runtimeCli(), ["stop", containerName], { stdio: "inherit" });
     console.log("Container stopped");

@@ -1169,7 +1169,7 @@ async function main(): Promise<void> {
         }
 
         case "devices": {
-            const status = devicesCli(cmdArgs.slice(1), cwd);
+            const status = devicesCli(cmdArgs.slice(1), cwd, profile);
             process.exit(status);
             break;
         }

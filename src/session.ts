@@ -134,9 +134,9 @@ export function hasOtherActiveSessions(
 
 let cleanedUp = false;
 
-function cleanupDevicesBestEffort(projectPath: string): void {
+function cleanupDevicesBestEffort(projectPath: string, profile?: string): void {
     try {
-        cleanupOwnerDevices(projectPath);
+        cleanupOwnerDevices(projectPath, 5000, profile);
     } catch (err) {
         console.error(`[ccc] device cleanup failed during session cleanup: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -160,7 +160,7 @@ export function cleanupSession(): void {
 
     // Stop container if no other sessions are using this project
     if (!hasOthers) {
-        cleanupDevicesBestEffort(currentProjectPath);
+        cleanupDevicesBestEffort(currentProjectPath, currentProfile);
         const containerName = getContainerName(currentProjectPath, currentProfile);
         if (isContainerRunning(containerName)) {
             // Save claude binary to volume before stopping (handles `claude update`)

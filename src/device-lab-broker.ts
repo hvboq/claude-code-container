@@ -4,6 +4,7 @@ import { accessSync, chmodSync, closeSync, constants as fsConstants, existsSync,
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "http";
 import { homedir, hostname } from "os";
 import { delimiter, dirname, join } from "path";
+import { deviceLabOwnerId as canonicalDeviceLabOwnerId } from "./device-lab-owner.js";
 
 export const DEVICE_BROKER_DEFAULT_HOST = "127.0.0.1";
 export const DEVICE_BROKER_DEFAULT_PORT = 17373;
@@ -48,6 +49,7 @@ const DEVICE_BROKER_RECORDING_PROVIDERS = new Map([
 
 export interface DeviceBrokerOptions {
     cwd?: string;
+    profile?: string;
     host?: string;
     port?: number;
     startedAt?: string;
@@ -246,8 +248,8 @@ function deviceBrokerPersistence(ownerId: string) {
     };
 }
 
-function deviceBrokerOwnerId(cwd: string): string {
-    return createHash("sha256").update(`${hostname()}:${cwd || "/project"}`).digest("hex").slice(0, 16);
+function deviceBrokerOwnerId(cwd: string, profile?: string): string {
+    return canonicalDeviceLabOwnerId(cwd || "/project", profile);
 }
 
 export function deviceBrokerOwnerToken(ownerId: string): string {
@@ -309,7 +311,7 @@ function normalizeBrokerOptions(options: DeviceBrokerOptions = {}) {
 
 export function deviceBrokerStatus(options: DeviceBrokerOptions = {}) {
     const normalized = normalizeBrokerOptions(options);
-    const ownerId = options.ownerId || deviceBrokerOwnerId(normalized.cwd);
+    const ownerId = options.ownerId || deviceBrokerOwnerId(normalized.cwd, options.profile);
     const root = brokerRoot();
     const service = deviceBrokerServicePlan(normalized);
     const serviceOwner = readServiceOwner();
@@ -648,7 +650,7 @@ function serviceCommandsFor(action: ServiceAction, plan: ServicePlan, normalized
 
 export function deviceBrokerService(action: string = "status", options: DeviceBrokerOptions & { dryRun?: boolean } = {}) {
     const normalized = normalizeBrokerOptions(options);
-    const ownerId = options.ownerId || deviceBrokerOwnerId(normalized.cwd);
+    const ownerId = options.ownerId || deviceBrokerOwnerId(normalized.cwd, options.profile);
     const requested = DEVICE_BROKER_SERVICE_ACTIONS.has(action) ? action as ServiceAction : null;
     if (!requested) {
         return {
@@ -3317,29 +3319,32 @@ export function formatDeviceBrokerService(result: ReturnType<typeof deviceBroker
 export function startDeviceBrokerServe(
     args: string[],
     cwd = process.cwd(),
-    serverFactory = createDeviceBrokerServer,
+    profileOrFactory: string | typeof createDeviceBrokerServer | undefined = undefined,
+    serverFactory: typeof createDeviceBrokerServer = createDeviceBrokerServer,
 ): number {
+    const profile = typeof profileOrFactory === "string" ? profileOrFactory : undefined;
+    const factory = typeof profileOrFactory === "function" ? profileOrFactory : serverFactory;
     const { host, port } = parseBrokerServeArgs(args);
     const startedAt = new Date().toISOString();
-    const server = serverFactory({ cwd, host, port, startedAt });
+    const server = factory({ cwd, profile, host, port, startedAt });
     server.listen(port, host, () => {
         console.log(`ccc-device-broker listening on http://${host}:${port}`);
     });
     return 0;
 }
 
-export function deviceBrokerCli(args: string[], cwd = process.cwd()): number {
+export function deviceBrokerCli(args: string[], cwd = process.cwd(), profile?: string): number {
     const command = args[0] || "status";
     if (command === "status") {
-        console.log(formatDeviceBrokerStatus({ cwd }));
+        console.log(formatDeviceBrokerStatus({ cwd, profile }));
         return 0;
     }
     if (command === "serve") {
-        return startDeviceBrokerServe(args.slice(1), cwd);
+        return startDeviceBrokerServe(args.slice(1), cwd, profile);
     }
     if (command === "service") {
         const parsed = parseBrokerServiceArgs(args.slice(1));
-        const result = deviceBrokerService(parsed.action, { cwd, host: parsed.host, port: parsed.port, dryRun: parsed.dryRun });
+        const result = deviceBrokerService(parsed.action, { cwd, profile, host: parsed.host, port: parsed.port, dryRun: parsed.dryRun });
         (result.ok ? console.log : console.error)(formatDeviceBrokerService(result));
         return result.ok ? 0 : 1;
     }

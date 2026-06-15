@@ -13,7 +13,7 @@ import {
     parseBrokerServeArgs,
     startDeviceBrokerServe,
 } from "../device-lab-broker.js";
-import { devicesCli } from "../device-lab-admin.js";
+import { deviceLabOwnerId, devicesCli } from "../device-lab-admin.js";
 import { close, listen } from "./helpers/host-broker-test-fixture.js";
 
 describe("device-lab host broker physical attach and CLI", () => {
@@ -430,6 +430,13 @@ describe("device-lab host broker physical attach and CLI", () => {
         const routedExitCode = devicesCli(["broker", "status"], "/project/broker-cli-test");
         expect(routedExitCode).toBe(0);
         expect(log).toHaveBeenCalledWith(expect.stringContaining("mode: host-broker-daemon"));
+
+        log.mockClear();
+        const profileCwd = "/project/broker-cli-profile-test";
+        const profiledExitCode = devicesCli(["broker", "status"], profileCwd, "work");
+        expect(profiledExitCode).toBe(0);
+        expect(log).toHaveBeenCalledWith(expect.stringContaining(`owner: ${deviceLabOwnerId(profileCwd, "work")}`));
+        expect(log).not.toHaveBeenCalledWith(expect.stringContaining(`owner: ${deviceLabOwnerId(profileCwd)}`));
     });
 
     it("parses and starts the broker serve CLI route through an injectable server", () => {

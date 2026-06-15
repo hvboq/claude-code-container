@@ -425,7 +425,7 @@ describe("session.ts", () => {
             cleanupSession();
 
             expect(mockUnlinkSync).toHaveBeenCalledWith(lockFile);
-            expect(mockCleanupOwnerDevices).toHaveBeenCalledWith(projectPath);
+            expect(mockCleanupOwnerDevices).toHaveBeenCalledWith(projectPath, 5000, undefined);
             expect(mockSpawnSync).toHaveBeenCalledWith(
                 "docker",
                 ["stop", containerName],
@@ -456,7 +456,7 @@ describe("session.ts", () => {
 
             // getContainerName called with profile
             expect(mockGetContainerName).toHaveBeenCalledWith(projectPath, "work");
-            expect(mockCleanupOwnerDevices).toHaveBeenCalledWith(projectPath);
+            expect(mockCleanupOwnerDevices).toHaveBeenCalledWith(projectPath, 5000, "work");
             expect(mockUnlinkSync).toHaveBeenCalledWith(lockFile);
             expect(mockSpawnSync).toHaveBeenCalledWith(
                 "docker",
@@ -514,7 +514,7 @@ describe("session.ts", () => {
 
             // Container stop check should happen (no other BASE sessions)
             expect(mockIsContainerRunning).toHaveBeenCalledWith(containerName);
-            expect(mockCleanupOwnerDevices).toHaveBeenCalledWith(projectPath);
+            expect(mockCleanupOwnerDevices).toHaveBeenCalledWith(projectPath, 5000, undefined);
         });
 
         it("calls stopClipboardServerIfLast before removing the lock file", () => {
@@ -572,7 +572,7 @@ describe("session.ts", () => {
             expect(mockIsContainerRunning).toHaveBeenCalledWith(containerName);
             expect(mockSaveClaudeBinaryToVolume).not.toHaveBeenCalled();
             expect(mockSpawnSync).not.toHaveBeenCalled();
-            expect(mockCleanupOwnerDevices).toHaveBeenCalledWith(projectPath);
+            expect(mockCleanupOwnerDevices).toHaveBeenCalledWith(projectPath, 5000, undefined);
         });
 
         it("calls saveClaudeBinaryToVolume before docker stop when container is running", () => {
@@ -638,7 +638,7 @@ describe("session.ts", () => {
             setSession(lockFile, projectPath);
             cleanupSession();
 
-            expect(mockCleanupOwnerDevices).toHaveBeenCalledWith(projectPath);
+            expect(mockCleanupOwnerDevices).toHaveBeenCalledWith(projectPath, 5000, undefined);
             expect(mockSpawnSync).toHaveBeenCalledWith(
                 "docker",
                 ["stop", containerName],

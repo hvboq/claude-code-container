@@ -879,6 +879,7 @@ describe("docker.ts module exports", () => {
                 (c: unknown[]) => c[0] === "docker" && (c[1] as string[])[0] === "run"
             );
             expect(runCall).toBeDefined();
+            expect((runCall![1] as string[]).some((arg) => /^CCC_DEVICE_LAB_OWNER_BASIS=ccc-/.test(arg))).toBe(true);
         });
 
         it("creates lab-runner profile container with durable lab state and KVM when supported", () => {
@@ -1311,7 +1312,7 @@ describe("docker.ts module exports", () => {
 
             stopProjectContainer(projectPath);
 
-            expect(mockCleanupOwnerDevices).toHaveBeenCalledWith(projectPath);
+            expect(mockCleanupOwnerDevices).toHaveBeenCalledWith(projectPath, 5000, undefined);
             const stopCall = spawnSyncMock.mock.calls.find(
                 (c: unknown[]) => c[0] === "docker" && (c[1] as string[])[0] === "stop"
             );
@@ -1372,7 +1373,7 @@ describe("docker.ts module exports", () => {
 
             removeProjectContainer(projectPath);
 
-            expect(mockCleanupOwnerDevices).toHaveBeenCalledWith(projectPath);
+            expect(mockCleanupOwnerDevices).toHaveBeenCalledWith(projectPath, 5000, undefined);
             expect(mockCleanupOwnerDevices).toHaveBeenCalledTimes(1);
             const rmCall = spawnSyncMock.mock.calls.find(
                 (c: unknown[]) => c[0] === "docker" && (c[1] as string[])[0] === "rm"

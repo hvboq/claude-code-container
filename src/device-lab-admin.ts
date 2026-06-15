@@ -1,9 +1,9 @@
-import { createHash } from "crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "fs";
-import { homedir, hostname } from "os";
+import { homedir } from "os";
 import { dirname, join } from "path";
 import { spawnSync } from "child_process";
 import { deviceBrokerCli } from "./device-lab-broker.js";
+import { deviceLabOwnerBasis, deviceLabOwnerId as canonicalDeviceLabOwnerId } from "./device-lab-owner.js";
 
 export const DEVICE_BACKENDS = [
     { stateKey: "android", name: "android-emulator", tools: ["adb", "emulator", "avdmanager"] },
@@ -23,8 +23,16 @@ type CleanupDeviceResult = { id: string; backend: string; previousStatus: string
 type AdminBackendSnapshot = { stateKey: string; name: string; devices: DeviceRecord[] };
 type AdminOwnerSnapshot = { ownerId: string; backends: AdminBackendSnapshot[] };
 
-export function deviceLabOwnerId(cwd = process.cwd()): string {
-    return createHash("sha256").update(`${hostname()}:${cwd || "/project"}`).digest("hex").slice(0, 16);
+export function deviceLabOwnerIdentity(cwd = process.cwd(), profile?: string): { ownerId: string; basis: string } {
+    const projectPath = cwd || "/project";
+    return {
+        ownerId: canonicalDeviceLabOwnerId(projectPath, profile),
+        basis: deviceLabOwnerBasis(projectPath, profile),
+    };
+}
+
+export function deviceLabOwnerId(cwd = process.cwd(), profile?: string): string {
+    return deviceLabOwnerIdentity(cwd, profile).ownerId;
 }
 
 function ownerDevicesFile(ownerId: string, stateKey: string): string {
@@ -112,8 +120,8 @@ function smokeFromCommands(backend: string, commands: Array<[string, string[]]>,
     return { backend, status: "PASS", detail, commands: results };
 }
 
-export function deviceLabSmoke(cwd = process.cwd(), timeoutMs = 5000): { ownerId: string; results: SmokeResult[] } {
-    const ownerId = deviceLabOwnerId(cwd);
+export function deviceLabSmoke(cwd = process.cwd(), timeoutMs = 5000, profile?: string): { ownerId: string; results: SmokeResult[] } {
+    const ownerId = deviceLabOwnerId(cwd, profile);
     const tools = Object.fromEntries(
         DEVICE_BACKENDS.flatMap((backend) => backend.tools.map((tool) => [tool, commandPath(tool)])),
     ) as Record<string, string | null>;
@@ -333,8 +341,8 @@ function shouldCleanupDevice(backend: Backend, device: DeviceRecord): boolean {
     return lifecycleActive(device) || hasVolatileProcessMetadata(device);
 }
 
-export function cleanupOwnerDevices(cwd = process.cwd(), timeoutMs = 5000): { ownerId: string; results: CleanupDeviceResult[] } {
-    const ownerId = deviceLabOwnerId(cwd);
+export function cleanupOwnerDevices(cwd = process.cwd(), timeoutMs = 5000, profile?: string): { ownerId: string; results: CleanupDeviceResult[] } {
+    const ownerId = deviceLabOwnerId(cwd, profile);
     const results: CleanupDeviceResult[] = [];
     for (const backend of DEVICE_BACKENDS) {
         const devices = readDevices(ownerId, backend.stateKey);
@@ -379,8 +387,8 @@ export function cleanupOwnerDevices(cwd = process.cwd(), timeoutMs = 5000): { ow
     return { ownerId, results };
 }
 
-export function deviceLabSnapshot(cwd = process.cwd()) {
-    const ownerId = deviceLabOwnerId(cwd);
+export function deviceLabSnapshot(cwd = process.cwd(), profile?: string) {
+    const ownerId = deviceLabOwnerId(cwd, profile);
     const backends = DEVICE_BACKENDS.map((backend) => {
         const devices = readDevices(ownerId, backend.stateKey);
         const tools = Object.fromEntries(backend.tools.map((tool) => [tool, commandPath(tool)]));
@@ -419,8 +427,8 @@ function deviceLabel(device: unknown): string {
     ].filter(Boolean).join("  ");
 }
 
-export function stopOwnerDevice(deviceId: string, cwd = process.cwd()): { ok: boolean; text: string } {
-    const ownerId = deviceLabOwnerId(cwd);
+export function stopOwnerDevice(deviceId: string, cwd = process.cwd(), profile?: string): { ok: boolean; text: string } {
+    const ownerId = deviceLabOwnerId(cwd, profile);
     const match = findOwnerDevice(ownerId, deviceId);
     if (!match) return { ok: false, text: `Device not found for owner ${ownerId}: ${deviceId}\n` };
 
@@ -452,8 +460,8 @@ export function stopOwnerDevice(deviceId: string, cwd = process.cwd()): { ok: bo
     return { ok: true, text: `${lines.join("\n")}\n` };
 }
 
-export function deleteOwnerDevice(deviceId: string, cwd = process.cwd()): { ok: boolean; text: string } {
-    const ownerId = deviceLabOwnerId(cwd);
+export function deleteOwnerDevice(deviceId: string, cwd = process.cwd(), profile?: string): { ok: boolean; text: string } {
+    const ownerId = deviceLabOwnerId(cwd, profile);
     const match = findOwnerDevice(ownerId, deviceId);
     if (!match) return { ok: false, text: `Device not found for owner ${ownerId}: ${deviceId}\n` };
     if (match.device.status !== "stopped" && match.device.status !== "detached") {
@@ -465,8 +473,8 @@ export function deleteOwnerDevice(deviceId: string, cwd = process.cwd()): { ok: 
     return { ok: true, text: `deleted: ${deviceId}\nbackend: ${match.backend.name}\nowner: ${ownerId}\n` };
 }
 
-export function pruneOwnerDevices(cwd = process.cwd()): { ok: boolean; text: string } {
-    const ownerId = deviceLabOwnerId(cwd);
+export function pruneOwnerDevices(cwd = process.cwd(), profile?: string): { ok: boolean; text: string } {
+    const ownerId = deviceLabOwnerId(cwd, profile);
     const lines = [`owner: ${ownerId}`];
     let deleted = 0;
     for (const backend of DEVICE_BACKENDS) {
@@ -549,8 +557,8 @@ export function pruneAllOwnerDevices(): { ok: boolean; text: string } {
     return { ok: true, text: `${lines.join("\n")}\n` };
 }
 
-export function formatDevicesStatus(cwd = process.cwd()): string {
-    const snapshot = deviceLabSnapshot(cwd);
+export function formatDevicesStatus(cwd = process.cwd(), profile?: string): string {
+    const snapshot = deviceLabSnapshot(cwd, profile);
     const lines = [
         "=== CCC Devices Status ===",
         "",
@@ -564,8 +572,8 @@ export function formatDevicesStatus(cwd = process.cwd()): string {
     return `${lines.join("\n")}\n`;
 }
 
-export function formatDevicesList(cwd = process.cwd()): string {
-    const snapshot = deviceLabSnapshot(cwd);
+export function formatDevicesList(cwd = process.cwd(), profile?: string): string {
+    const snapshot = deviceLabSnapshot(cwd, profile);
     const lines = [
         "=== CCC Devices ===",
         "",
@@ -608,8 +616,8 @@ export function formatDevicesAdminListAll(): string {
     return `${lines.join("\n").trimEnd()}\n`;
 }
 
-export function formatDevicesBackends(cwd = process.cwd()): string {
-    const snapshot = deviceLabSnapshot(cwd);
+export function formatDevicesBackends(cwd = process.cwd(), profile?: string): string {
+    const snapshot = deviceLabSnapshot(cwd, profile);
     const lines = [
         "=== CCC Device Backends ===",
         "",
@@ -626,8 +634,8 @@ export function formatDevicesBackends(cwd = process.cwd()): string {
     return `${lines.join("\n")}\n`;
 }
 
-export function formatDevicesDoctor(cwd = process.cwd()): string {
-    const snapshot = deviceLabSnapshot(cwd);
+export function formatDevicesDoctor(cwd = process.cwd(), profile?: string): string {
+    const snapshot = deviceLabSnapshot(cwd, profile);
     const lines = [
         "=== CCC Devices Doctor ===",
         "",
@@ -647,8 +655,8 @@ export function formatDevicesDoctor(cwd = process.cwd()): string {
     return `${lines.join("\n")}\n`;
 }
 
-export function formatDevicesSmoke(cwd = process.cwd(), timeoutMs = 5000): string {
-    const smoke = deviceLabSmoke(cwd, timeoutMs);
+export function formatDevicesSmoke(cwd = process.cwd(), timeoutMs = 5000, profile?: string): string {
+    const smoke = deviceLabSmoke(cwd, timeoutMs, profile);
     const lines = [
         "=== CCC Devices Smoke ===",
         "",
@@ -665,23 +673,23 @@ export function formatDevicesSmoke(cwd = process.cwd(), timeoutMs = 5000): strin
     return `${lines.join("\n")}\n`;
 }
 
-export function devicesCli(args: string[], cwd = process.cwd()): number {
+export function devicesCli(args: string[], cwd = process.cwd(), profile?: string): number {
     const subcommand = args[0] || "status";
     switch (subcommand) {
         case "status":
-            console.log(formatDevicesStatus(cwd));
+            console.log(formatDevicesStatus(cwd, profile));
             return 0;
         case "list":
-            console.log(formatDevicesList(cwd));
+            console.log(formatDevicesList(cwd, profile));
             return 0;
         case "backends":
-            console.log(formatDevicesBackends(cwd));
+            console.log(formatDevicesBackends(cwd, profile));
             return 0;
         case "doctor":
-            console.log(formatDevicesDoctor(cwd));
+            console.log(formatDevicesDoctor(cwd, profile));
             return 0;
         case "smoke":
-            console.log(formatDevicesSmoke(cwd));
+            console.log(formatDevicesSmoke(cwd, 5000, profile));
             return 0;
         case "stop": {
             const deviceId = args[1];
@@ -689,7 +697,7 @@ export function devicesCli(args: string[], cwd = process.cwd()): number {
                 console.error("Usage: ccc devices stop <device-id>");
                 return 1;
             }
-            const result = stopOwnerDevice(deviceId, cwd);
+            const result = stopOwnerDevice(deviceId, cwd, profile);
             (result.ok ? console.log : console.error)(result.text);
             return result.ok ? 0 : 1;
         }
@@ -699,12 +707,12 @@ export function devicesCli(args: string[], cwd = process.cwd()): number {
                 console.error("Usage: ccc devices delete <device-id>");
                 return 1;
             }
-            const result = deleteOwnerDevice(deviceId, cwd);
+            const result = deleteOwnerDevice(deviceId, cwd, profile);
             (result.ok ? console.log : console.error)(result.text);
             return result.ok ? 0 : 1;
         }
         case "prune": {
-            const result = pruneOwnerDevices(cwd);
+            const result = pruneOwnerDevices(cwd, profile);
             console.log(result.text);
             return 0;
         }
@@ -728,7 +736,7 @@ export function devicesCli(args: string[], cwd = process.cwd()): number {
             return 1;
         }
         case "broker":
-            return deviceBrokerCli(args.slice(1), cwd);
+            return deviceBrokerCli(args.slice(1), cwd, profile);
         default:
             console.error("Usage: ccc devices <status|list|backends|doctor|smoke|stop|delete|prune|admin|broker>");
             return 1;

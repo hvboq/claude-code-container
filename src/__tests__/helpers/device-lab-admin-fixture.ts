@@ -12,11 +12,11 @@ export function createDeviceLabAdminTestFixture() {
         return join(homeDir!, ".ccc/devices/physical-leases", stateKey, "locks", `${encodeURIComponent(hardwareId)}.json`);
     }
 
-    function setupFixture(cwd: string) {
+    function setupFixture(cwd: string, profile?: string) {
         homeDir = join(tmpdir(), `ccc-device-admin-${Date.now()}-${Math.random().toString(16).slice(2)}`);
         process.env.HOME = homeDir;
         process.env.PATH = "/tmp/ccc-device-admin-empty-path";
-        const owner = deviceLabOwnerId(cwd);
+        const owner = deviceLabOwnerId(cwd, profile);
         const androidDir = join(homeDir, ".ccc/devices/owners", owner, "android");
         const androidDeviceDir = join(homeDir, ".ccc/devices/owners", owner, "android-device");
         const iosDir = join(homeDir, ".ccc/devices/owners", owner, "ios");

@@ -2,12 +2,15 @@ import { readFileSync } from "fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
     deviceLabAllOwnersSnapshot,
+    deviceLabOwnerId,
+    deviceLabOwnerIdentity,
     formatDevicesAdminListAll,
     formatDevicesBackends,
     formatDevicesDoctor,
     formatDevicesList,
     formatDevicesStatus,
 } from "../device-lab-admin.js";
+import { deviceLabContainerName, deviceLabProjectMountPath } from "../device-lab-owner.js";
 import { createDeviceLabAdminTestFixture } from "./helpers/device-lab-admin-fixture.js";
 
 describe("device-lab admin CLI formatters", () => {
@@ -30,6 +33,37 @@ describe("device-lab admin CLI formatters", () => {
         expect(output).toContain("ios-simulator: 2 device(s)");
         expect(output).toContain("ios-device: 1 device(s)");
         expect(output).not.toContain("android-foreign");
+    });
+
+    it("derives owner identity from the CCC container name and project mount path", () => {
+        const cwd = "/home/user/project-a";
+        const identity = deviceLabOwnerIdentity(cwd);
+
+        expect(identity.basis).toBe(`${deviceLabContainerName(cwd)}:${deviceLabProjectMountPath(cwd)}`);
+        expect(identity.ownerId).toMatch(/^[a-f0-9]{16}$/);
+        expect(identity.ownerId).toBe(deviceLabOwnerId(cwd));
+    });
+
+    it("uses distinct owner namespaces for profiles and different worktree paths", () => {
+        const cwd = "/home/user/project-a";
+        const worktree = "/home/user/project-a-worktree";
+
+        expect(deviceLabOwnerId(cwd, "work")).not.toBe(deviceLabOwnerId(cwd));
+        expect(deviceLabOwnerId(cwd, "work")).not.toBe(deviceLabOwnerId(cwd, "lab-runner"));
+        expect(deviceLabOwnerId(cwd, "work")).not.toBe(deviceLabOwnerId(worktree, "work"));
+    });
+
+    it("formats status using the requested profile owner namespace", () => {
+        const cwd = "/project/admin-profile-test";
+        const { owner } = fixture.setupFixture(cwd, "work");
+
+        const output = formatDevicesStatus(cwd, "work");
+        const defaultOutput = formatDevicesStatus(cwd);
+
+        expect(output).toContain(`owner: ${owner}`);
+        expect(output).toContain("android-emulator: 2 device(s)");
+        expect(defaultOutput).not.toContain(`owner: ${owner}`);
+        expect(defaultOutput).toContain("android-emulator: 0 device(s)");
     });
 
     it("lists current-owner device definitions grouped by backend", () => {
