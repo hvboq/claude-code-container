@@ -257,13 +257,22 @@ by the lab service, not the short-lived CCC agent container filesystem. The
 default CCC container may be deleted without deleting named labs; it should only
 hold client-side connection metadata.
 
-`lab.stop` stops runtime processes but keeps named-lab state. `lab.delete`
-removes the named lab's metadata, overlays, workspace disk, snapshots, and
-artifacts after the provider confirms no runtime handle remains. `lab.prune`
-removes expired throwaway labs, old retained-failure labs, and cache entries
-according to quotas. If the host reboots, providers recover by reconciling
-metadata against runtime handles: labs with disks but no running VM become
-`stopped`, and stale locks/leases are cleared only after owner and TTL checks.
+`lab.stop` stops runtime processes but keeps named-lab state. `lab.reboot`
+performs an intentional guest restart for a running lab and preserves the lab
+identity, disks, snapshots, leases, and artifacts. `lab.delete` removes the
+named lab's metadata, overlays, workspace disk, snapshots, and artifacts after
+the provider confirms no runtime handle remains. `lab.prune` removes expired
+throwaway labs, old retained-failure labs, and cache entries according to
+quotas.
+
+Host reboot is not the same operation as `lab.reboot`. After a host or
+lab-runner service restart, providers must recover by reconciling durable
+metadata against actual runtime handles. Labs with disks but no running VM
+become `stopped` by default, stale locks/leases are cleared only after owner
+and TTL checks, and automatic restart is allowed only for labs that explicitly
+opt into an `auto_start` policy. This avoids surprise compute spend and avoids
+recreating long-lived processes after a machine restart unless the operator
+asked for that behavior.
 
 Appium follows the same rule. Appium is an automation bridge, not a VM or
 simulator runtime. For iOS Simulator, physical iOS, and host-backed Android
