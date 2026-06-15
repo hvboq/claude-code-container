@@ -219,6 +219,29 @@ host shell access. If KVM/nested virtualization is unavailable, the same
 lab MCP should degrade to a remote/disposable lab provider instead of
 falling back to slow or privileged host control.
 
+Lab-runner container profile status:
+- `lab-runner` is a built-in CCC profile, so it can be selected without creating
+  a custom profile directory first.
+- The default CCC container remains unchanged: it does not receive lab-runner
+  state mounts, `CCC_LAB_RUNNER` environment, `/dev/kvm`, `--group-add`, or
+  `--privileged`.
+- When `lab-runner` is selected, CCC mounts a per-container durable named
+  volume at `/home/ccc/.ccc/labs` for lab metadata, VM disks, overlays, caches,
+  snapshots, and artifacts. The volume name is derived from the container name,
+  so recreating the same profile container preserves named-lab state without
+  sharing it with other CCC containers.
+- On native Linux Docker/rootful Podman with `/dev/kvm`, CCC adds only bounded
+  KVM wiring: `--device /dev/kvm:/dev/kvm` and the detected KVM group via
+  `--group-add`. It does not enable `--privileged`.
+- On Docker Desktop, podman-machine, rootless Podman, non-Linux hosts, or hosts
+  without `/dev/kvm`, CCC still creates the lab-runner container with the
+  durable state volume and sets `CCC_LAB_RUNNER_STATUS=unsupported` plus a
+  reason. The later lab provider must report SKIP/unsupported instead of
+  falling back to host control.
+- The image now includes QEMU/KVM userland prerequisites (`qemu-system-x86`,
+  `qemu-utils`, `ovmf`, and `cpu-checker`) so a supported lab-runner profile can
+  run VMs without manual package installation.
+
 Provider direction should stay simple: from the agent's perspective there is
 one lab MCP and one lab abstraction. The default provider is a host-level or
 remote disposable lab runner because it keeps virtualization outside the

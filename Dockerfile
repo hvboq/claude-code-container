@@ -80,6 +80,10 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get update && apt-get install -y \
     scrot \
     iptables \
     nftables \
+    qemu-system-x86 \
+    qemu-utils \
+    ovmf \
+    cpu-checker \
     && rm -rf /var/lib/apt/lists/* \
     && update-alternatives --set iptables /usr/sbin/iptables-nft \
     && update-alternatives --set ip6tables /usr/sbin/ip6tables-nft \
@@ -130,6 +134,7 @@ WORKDIR /home/ccc
 
 # Trust all directories (container is isolated, ownership mismatches from bind mounts)
 RUN git config --global --add safe.directory '*'
+RUN mkdir -p /home/ccc/.ccc/labs
 
 # ============================================================
 # LAYER 6: mise 설치 + 설정 (거의 안 바뀜)

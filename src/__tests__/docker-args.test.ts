@@ -711,3 +711,60 @@ describe("buildDockerRunArgs — CCC_PROXY_ENABLED", () => {
         expect(envs["CCC_PROXY_ENABLED"]).toBe("1");
     });
 });
+
+describe("buildDockerRunArgs — lab-runner profile", () => {
+    it("does not add lab-runner mounts, env, or devices by default", () => {
+        const args = buildDockerRunArgs(makeOpts());
+        const mounts = extractVolumeMounts(args);
+        const envs = extractEnvVars(args);
+
+        expect(mounts.some((mount) => mount.includes("lab-state"))).toBe(false);
+        expect(envs).not.toHaveProperty("CCC_LAB_RUNNER");
+        expect(args).not.toContain("--device");
+        expect(args).not.toContain("--privileged");
+    });
+
+    it("mounts durable lab state and reports unsupported without exposing /dev/kvm", () => {
+        const args = buildDockerRunArgs(makeOpts({
+            labRunner: {
+                status: "unsupported",
+                stateVolumeName: "ccc-project-lab-state",
+                stateContainerDir: "/home/ccc/.ccc/labs",
+                unsupportedReason: "/dev/kvm is not available",
+            },
+        }));
+        const mounts = extractVolumeMounts(args);
+        const envs = extractEnvVars(args);
+
+        expect(mounts).toContain("ccc-project-lab-state:/home/ccc/.ccc/labs");
+        expect(envs["CCC_LAB_RUNNER"]).toBe("1");
+        expect(envs["CCC_LAB_RUNNER_STATUS"]).toBe("unsupported");
+        expect(envs["CCC_LAB_STATE_DIR"]).toBe("/home/ccc/.ccc/labs");
+        expect(envs["CCC_LAB_RUNNER_UNSUPPORTED_REASON"]).toBe("/dev/kvm is not available");
+        expect(args).not.toContain("--device");
+        expect(args).not.toContain("/dev/kvm:/dev/kvm");
+        expect(args).not.toContain("--privileged");
+    });
+
+    it("adds bounded KVM device wiring when lab-runner is ready", () => {
+        const args = buildDockerRunArgs(makeOpts({
+            labRunner: {
+                status: "ready",
+                stateVolumeName: "ccc-project-lab-state",
+                stateContainerDir: "/home/ccc/.ccc/labs",
+                kvmDevicePath: "/dev/kvm",
+                kvmGroupId: 108,
+            },
+        }));
+        const mounts = extractVolumeMounts(args);
+        const envs = extractEnvVars(args);
+
+        expect(mounts).toContain("ccc-project-lab-state:/home/ccc/.ccc/labs");
+        expect(envs["CCC_LAB_RUNNER_STATUS"]).toBe("ready");
+        expect(args).toContain("--device");
+        expect(args).toContain("/dev/kvm:/dev/kvm");
+        expect(args).toContain("--group-add");
+        expect(args).toContain("108");
+        expect(args).not.toContain("--privileged");
+    });
+});

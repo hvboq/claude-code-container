@@ -6,7 +6,7 @@
 // `bindMountArgs()` / `runtimeExtraRunArgs()`.
 
 import { spawnSync } from "child_process";
-import { existsSync, mkdirSync } from "fs";
+import { existsSync, mkdirSync, statSync } from "fs";
 import { homedir } from "os";
 import { join, resolve } from "path";
 import {
@@ -20,6 +20,8 @@ import {
     DOCKER_REGISTRY_IMAGE,
     CLIPBOARD_FILES_DIR,
     CLIPBOARD_FILES_CONTAINER_DIR,
+    LAB_RUNNER_PROFILE_NAME,
+    LAB_RUNNER_STATE_CONTAINER_DIR,
 } from "./utils.js";
 import {
     runtimeCli,
@@ -49,6 +51,7 @@ export interface DockerRunArgsOptions {
     extraMounts?: Array<{ hostPath: string; containerPath: string }>;
     clipboardPortFile?: string;
     clipboardFilesHostDir?: string;
+    labRunner?: LabRunnerRunConfig | null;
     /**
      * Tells the in-container entrypoint to install the iptables NAT REDIRECT
      * and start ccc-proxy. Set on Docker Desktop / WSL2 / podman-machine
@@ -56,6 +59,15 @@ export interface DockerRunArgsOptions {
      * left unset on docker-native and rootful podman where it does.
      */
     proxyEnabled?: boolean;
+}
+
+export interface LabRunnerRunConfig {
+    status: "ready" | "unsupported";
+    stateVolumeName: string;
+    stateContainerDir: string;
+    kvmDevicePath?: string;
+    kvmGroupId?: number;
+    unsupportedReason?: string;
 }
 
 // Docker Compose-compatible labels for Docker Desktop grouping.
@@ -106,6 +118,9 @@ export function buildDockerRunArgs(opts: DockerRunArgsOptions): string[] {
     args.push(...bindMountArgs(opts.claudeJsonFile, "/home/ccc/.claude.json"));
     // Named volume — never gets :Z (mount helper auto-detects host-path vs name)
     args.push(...bindMountArgs(opts.miseVolumeName, "/home/ccc/.local/share/mise"));
+    if (opts.labRunner) {
+        args.push(...bindMountArgs(opts.labRunner.stateVolumeName, opts.labRunner.stateContainerDir));
+    }
     // Container-manager socket: Docker uses /var/run/docker.sock,
     // Podman substitutes its own socket on the host side but keeps the same
     // in-container path so docker CLI shims inside the container keep working.
@@ -141,6 +156,21 @@ export function buildDockerRunArgs(opts: DockerRunArgsOptions): string[] {
         args.push("-e", "CCC_PROXY_ENABLED=1");
     }
 
+    if (opts.labRunner) {
+        args.push("-e", "CCC_LAB_RUNNER=1");
+        args.push("-e", `CCC_LAB_RUNNER_STATUS=${opts.labRunner.status}`);
+        args.push("-e", `CCC_LAB_STATE_DIR=${opts.labRunner.stateContainerDir}`);
+        if (opts.labRunner.unsupportedReason) {
+            args.push("-e", `CCC_LAB_RUNNER_UNSUPPORTED_REASON=${opts.labRunner.unsupportedReason}`);
+        }
+        if (opts.labRunner.status === "ready" && opts.labRunner.kvmDevicePath) {
+            args.push("--device", `${opts.labRunner.kvmDevicePath}:${opts.labRunner.kvmDevicePath}`);
+            if (opts.labRunner.kvmGroupId !== undefined) {
+                args.push("--group-add", String(opts.labRunner.kvmGroupId));
+            }
+        }
+    }
+
     // Extra volume mounts (e.g., source .git for worktree workspaces)
     if (opts.extraMounts) {
         for (const mount of opts.extraMounts) {
@@ -159,6 +189,62 @@ export function buildDockerRunArgs(opts: DockerRunArgsOptions): string[] {
     args.push(...getComposeLabels(opts.containerName, opts.fullPath));
     args.push(opts.imageName);
     return args;
+}
+
+export function isLabRunnerProfile(profile?: string): boolean {
+    return profile === LAB_RUNNER_PROFILE_NAME;
+}
+
+export function getLabRunnerStateVolumeName(containerName: string): string {
+    return `${containerName}-lab-state`;
+}
+
+export function buildLabRunnerRunConfig(profile: string | undefined, containerName: string): LabRunnerRunConfig | null {
+    if (!isLabRunnerProfile(profile)) return null;
+
+    const stateVolumeName = getLabRunnerStateVolumeName(containerName);
+    const unsupportedReason = getLabRunnerUnsupportedReason();
+    if (unsupportedReason) {
+        return {
+            status: "unsupported",
+            stateVolumeName,
+            stateContainerDir: LAB_RUNNER_STATE_CONTAINER_DIR,
+            unsupportedReason,
+        };
+    }
+
+    const kvmDevicePath = "/dev/kvm";
+    let kvmGroupId: number | undefined;
+    try {
+        kvmGroupId = statSync(kvmDevicePath).gid;
+    } catch {
+        kvmGroupId = undefined;
+    }
+
+    return {
+        status: "ready",
+        stateVolumeName,
+        stateContainerDir: LAB_RUNNER_STATE_CONTAINER_DIR,
+        kvmDevicePath,
+        kvmGroupId,
+    };
+}
+
+export function getLabRunnerUnsupportedReason(): string | null {
+    const info = getRuntimeInfo();
+    if (process.platform !== "linux") {
+        return "nested virtualization from the CCC container requires a Linux container host";
+    }
+    if (info.remote) {
+        return `${info.flavor} is VM-backed; nested KVM is not exposed to CCC containers by default`;
+    }
+    if (info.runtime === "podman" && info.rootless) {
+        return "rootless Podman cannot safely expose /dev/kvm to the lab-runner container";
+    }
+    if (!existsSync("/dev/kvm")) {
+        return "/dev/kvm is not available on the container host";
+    }
+    return null;
 }
 
 /**
@@ -577,6 +663,7 @@ export function startProjectContainer(
     // registry would silently miss that tool's auth dir on subsequent runs.
     if (isContainerExists(containerName)) {
         const gitIdentityMounts = getHostGitIdentityMounts();
+        const labRunner = buildLabRunnerRunConfig(profile, containerName);
         const requiredMounts: Array<{ hostPath: string; containerPath: string }> = [
             ...getAllCredentialMounts().map((m) => ({
                 // hostPath isn't checked — only containerPath matters
@@ -587,6 +674,12 @@ export function startProjectContainer(
             ...(extraMounts ?? []),
             { hostPath: CLIPBOARD_FILES_DIR, containerPath: CLIPBOARD_FILES_CONTAINER_DIR },
         ];
+        if (labRunner) {
+            requiredMounts.push({
+                hostPath: labRunner.stateVolumeName,
+                containerPath: labRunner.stateContainerDir,
+            });
+        }
         if (!containerHasMounts(containerName, requiredMounts)) {
             if (debug) {
                 console.error(`[ccc:debug] Container ${containerName} missing required mounts:`);
@@ -650,6 +743,12 @@ export function startProjectContainer(
         }
     }
 
+    const labRunner = buildLabRunnerRunConfig(profile, containerName);
+    if (labRunner?.status === "unsupported") {
+        console.warn(`[ccc] lab-runner profile requested but nested VM support is unavailable: ${labRunner.unsupportedReason}`);
+        console.warn("[ccc] lab state volume will still be mounted; lab-mcp should report this provider as unsupported/SKIP.");
+    }
+
     const args = buildDockerRunArgs({
         containerName,
         fullPath,
@@ -665,6 +764,7 @@ export function startProjectContainer(
         extraMounts,
         clipboardPortFile,
         clipboardFilesHostDir: CLIPBOARD_FILES_DIR,
+        labRunner,
         // CCC_DISABLE_PROXY is the escape hatch when the runtime-detect
         // heuristics get it wrong (exotic VPN/networking setups, mirrored
         // mode we failed to recognize, etc).
