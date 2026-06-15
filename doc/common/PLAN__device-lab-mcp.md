@@ -253,6 +253,14 @@ Lab-runner container profile status:
   snapshot create/restore/delete operations, and constrains image/disk paths to
   the lab state root. Actual OS image download/provisioning remains out of
   scope; users or CI should place base images inside the lab state volume.
+- `lab_sync_workspace` and `lab_export_artifacts` are implemented as bounded
+  lab-state file transfer primitives. They copy through owner-scoped lab state
+  paths only, reject path traversal and out-of-root destinations, preflight the
+  full tree before copying, reject symlinks and unsupported file types, cap file
+  count and byte totals, and reject common secret-looking filenames such as
+  `.env`, private keys, and package-manager auth files. This is the local
+  lab-state transfer layer; in-guest transport over SSH/agent channels remains a
+  later session/provider feature.
 
 Provider direction should stay simple: from the agent's perspective there is
 one lab MCP and one lab abstraction. The default provider is a host-level or
@@ -1523,8 +1531,9 @@ Required hardening before treating the design as production-ready:
   and must report unsupported diagnostics rather than falling back to unsafe
   host control.
 - Container-native VM lab provider baseline is implemented behind the `lab-mcp`
-  provider contract and `lab-runner` profile. Remaining work is richer guest
-  readiness/session attachment, workspace sync, artifact export policy,
+  provider contract and `lab-runner` profile. Bounded local lab-state workspace
+  sync and artifact export policy are implemented. Remaining work is richer
+  guest readiness/session attachment, in-guest workspace/artifact transport,
   base-image provisioning, and CI/provider-specific smoke jobs.
 - Owner identity hardening is implemented: host CLI and in-container MCP now
   share a canonical profile/worktree-aware owner basis, with tests covering
@@ -1536,10 +1545,13 @@ Required hardening before treating the design as production-ready:
   app state, URL, orientation, and Appium mobile scripts before forwarding.
   Network-control tools remain unexposed until they receive an explicit policy
   gate and request validator.
-- Centralize file and artifact policy for upload/download, recording
-  `localPath`, macOS VM SSH key paths, workspace sync, and artifact export.
-  Enforce owner scratch/artifact roots, symlink rejection, size limits, and
-  secret redaction.
+- File and artifact policy is now centralized for `lab-mcp` workspace sync and
+  artifact export: owner-scoped roots, path containment, symlink rejection,
+  size/file-count limits, unsupported file-type rejection, and secret-looking
+  filename rejection are enforced before copying. Remaining policy work is to
+  reuse the same contract for device upload/download, recording `localPath`,
+  macOS VM SSH key paths, in-guest transfer channels, and secret content
+  scanning/redaction.
 - Add lease TTL, heartbeat, and recovery semantics for physical Android/iOS
   devices so host reboot, broker restart, or container teardown cannot leave
   stale exclusive leases indefinitely.

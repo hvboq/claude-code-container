@@ -49,6 +49,8 @@ describe("lab-mcp foundation", () => {
             "lab_snapshot_create",
             "lab_snapshot_restore",
             "lab_snapshot_delete",
+            "lab_sync_workspace",
+            "lab_export_artifacts",
         ]));
     });
 

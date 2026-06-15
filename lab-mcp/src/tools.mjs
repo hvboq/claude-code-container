@@ -1,5 +1,11 @@
 const LAB_ID = { type: "string", maxLength: 128 };
 const LAB_NAME = { type: "string", maxLength: 128 };
+const PATH_VALUE = { type: "string", maxLength: 4096 };
+const FILE_POLICY = {
+    maxFiles: { type: "number", minimum: 1, maximum: 5000 },
+    maxFileBytes: { type: "number", minimum: 1, maximum: 16777216 },
+    maxTotalBytes: { type: "number", minimum: 1, maximum: 268435456 },
+};
 
 export const TOOLS = [
     { name: "lab_status", description: "Inspect lab-mcp provider readiness and owner-scoped lab state", inputSchema: { type: "object", properties: {}, required: [] } },
@@ -11,4 +17,6 @@ export const TOOLS = [
     { name: "lab_snapshot_create", description: "Create an owner-scoped lab snapshot record and qemu-img snapshot when a disk is present", inputSchema: { type: "object", properties: { labId: LAB_ID, snapshotName: LAB_NAME }, required: ["labId", "snapshotName"] } },
     { name: "lab_snapshot_restore", description: "Restore an owner-scoped stopped lab to a named qemu-img snapshot when available", inputSchema: { type: "object", properties: { labId: LAB_ID, snapshotName: LAB_NAME }, required: ["labId", "snapshotName"] } },
     { name: "lab_snapshot_delete", description: "Delete an owner-scoped lab snapshot record and qemu-img snapshot when available", inputSchema: { type: "object", properties: { labId: LAB_ID, snapshotName: LAB_NAME }, required: ["labId", "snapshotName"] } },
+    { name: "lab_sync_workspace", description: "Copy a bounded local workspace tree into owner-scoped lab state after file policy checks", inputSchema: { type: "object", properties: { labId: LAB_ID, sourcePath: PATH_VALUE, replace: { type: "boolean" }, ...FILE_POLICY }, required: ["labId"] } },
+    { name: "lab_export_artifacts", description: "Copy bounded lab artifact/workspace output to an owner-scoped export directory after file policy checks", inputSchema: { type: "object", properties: { labId: LAB_ID, sourcePath: PATH_VALUE, destinationPath: PATH_VALUE, replace: { type: "boolean" }, ...FILE_POLICY }, required: ["labId"] } },
 ];

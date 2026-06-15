@@ -1,11 +1,17 @@
 import { createHash } from "crypto";
 import { spawn, spawnSync } from "child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "fs";
 import { hostname } from "os";
-import { basename, isAbsolute, join, relative, resolve } from "path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "path";
 
 export const DEFAULT_LAB_STATE_DIR = "/home/ccc/.ccc/labs";
 export const PROVIDER_NAME = "container-qemu";
+const DEFAULT_FILE_POLICY = {
+    maxFiles: 5000,
+    maxFileBytes: 16 * 1024 * 1024,
+    maxTotalBytes: 256 * 1024 * 1024,
+};
+const SECRET_FILE_RE = /^(?:\.env(?:\..*)?|\.npmrc|\.pypirc|\.netrc|id_rsa|id_dsa|id_ecdsa|id_ed25519|.*\.(?:pem|key|p12|pfx))$/i;
 
 function nowIso(options = {}) {
     return options.now || new Date().toISOString();
@@ -78,6 +84,109 @@ function boundedPath(ctx, value, label) {
     const candidate = resolve(isAbsolute(value) ? value : join(ctx.stateRoot, value));
     if (!inside(ctx.stateRoot, candidate)) return { ok: false, error: `${label}-outside-lab-state-root` };
     return { ok: true, path: candidate };
+}
+
+function boundedUserPath(value, label) {
+    if (value === undefined || value === null || value === "") return { ok: true, path: null };
+    if (typeof value !== "string" || /[\u0000-\u001f]/.test(value) || value.includes("..")) {
+        return { ok: false, error: `invalid-${label}` };
+    }
+    return { ok: true, path: value };
+}
+
+function pathInsideAny(roots, candidate) {
+    return roots.some((root) => inside(root, candidate));
+}
+
+function normalizePolicy(args = {}) {
+    const numberOrDefault = (value, fallback, maximum) => {
+        if (!Number.isInteger(value) || value <= 0) return fallback;
+        return Math.min(value, maximum);
+    };
+    return {
+        maxFiles: numberOrDefault(args.maxFiles, DEFAULT_FILE_POLICY.maxFiles, DEFAULT_FILE_POLICY.maxFiles),
+        maxFileBytes: numberOrDefault(args.maxFileBytes, DEFAULT_FILE_POLICY.maxFileBytes, DEFAULT_FILE_POLICY.maxFileBytes),
+        maxTotalBytes: numberOrDefault(args.maxTotalBytes, DEFAULT_FILE_POLICY.maxTotalBytes, DEFAULT_FILE_POLICY.maxTotalBytes),
+    };
+}
+
+function emptyCopyPlan(sourceRoot, rootIsFile = false) {
+    return { ok: true, sourceRoot, rootIsFile, files: [], totalBytes: 0 };
+}
+
+function collectCopyPlan(sourceRoot, policy) {
+    const root = resolve(sourceRoot);
+    if (!existsSync(root)) return { ok: false, error: "copy-source-not-found", sourcePath: root };
+    const plan = emptyCopyPlan(root);
+    const visit = (absPath, relPath) => {
+        const name = basename(absPath);
+        if (SECRET_FILE_RE.test(name)) return { ok: false, error: "copy-source-secret-looking-file", path: relPath || name };
+        const stat = lstatSync(absPath);
+        if (stat.isSymbolicLink()) return { ok: false, error: "copy-source-symlink-rejected", path: relPath || name };
+        if (stat.isDirectory()) {
+            const entries = readdirSync(absPath, { withFileTypes: true });
+            for (const entry of entries) {
+                const childAbs = join(absPath, entry.name);
+                const childRel = relPath ? join(relPath, entry.name) : entry.name;
+                const result = visit(childAbs, childRel);
+                if (!result.ok) return result;
+            }
+            return { ok: true };
+        }
+        if (!stat.isFile()) return { ok: false, error: "copy-source-unsupported-file-type", path: relPath || name };
+        if (stat.size > policy.maxFileBytes) return { ok: false, error: "copy-source-file-too-large", path: relPath || name, size: stat.size, maxFileBytes: policy.maxFileBytes };
+        plan.files.push({ absPath, relPath: relPath || name, size: stat.size });
+        plan.totalBytes += stat.size;
+        if (plan.files.length > policy.maxFiles) return { ok: false, error: "copy-source-too-many-files", maxFiles: policy.maxFiles };
+        if (plan.totalBytes > policy.maxTotalBytes) return { ok: false, error: "copy-source-too-large", totalBytes: plan.totalBytes, maxTotalBytes: policy.maxTotalBytes };
+        return { ok: true };
+    };
+    const rootStat = lstatSync(root);
+    if (rootStat.isSymbolicLink()) return { ok: false, error: "copy-source-symlink-rejected", path: basename(root) };
+    if (rootStat.isFile()) {
+        const filePlan = emptyCopyPlan(root, true);
+        const name = basename(root);
+        if (SECRET_FILE_RE.test(name)) return { ok: false, error: "copy-source-secret-looking-file", path: name };
+        if (rootStat.size > policy.maxFileBytes) return { ok: false, error: "copy-source-file-too-large", path: name, size: rootStat.size, maxFileBytes: policy.maxFileBytes };
+        filePlan.files.push({ absPath: root, relPath: name, size: rootStat.size });
+        filePlan.totalBytes = rootStat.size;
+        return filePlan;
+    }
+    if (!rootStat.isDirectory()) return { ok: false, error: "copy-source-unsupported-file-type", path: root };
+    const result = visit(root, "");
+    if (!result.ok) return result;
+    return plan;
+}
+
+function copyPlanTo(plan, destinationRoot, replace = true) {
+    const destination = resolve(destinationRoot);
+    if (existsSync(destination)) {
+        if (!replace) return { ok: false, error: "copy-destination-exists", destinationPath: destination };
+        rmSync(destination, { recursive: true, force: true });
+    }
+    mkdirSync(destination, { recursive: true });
+    for (const file of plan.files) {
+        const out = join(destination, file.relPath);
+        mkdirSync(dirname(out), { recursive: true });
+        copyFileSync(file.absPath, out);
+    }
+    return {
+        ok: true,
+        destinationPath: destination,
+        files: plan.files.length,
+        bytes: plan.totalBytes,
+    };
+}
+
+function recordFileOperation(ctx, lab, operation) {
+    const fileOperations = Array.isArray(lab.fileOperations) ? lab.fileOperations : [];
+    const next = {
+        ...lab,
+        updatedAt: operation.completedAt,
+        fileOperations: [...fileOperations, operation].slice(-50),
+    };
+    writeLab(ctx, next);
+    return next;
 }
 
 export function labProviderStatus(options = {}) {
@@ -156,11 +265,14 @@ export function createLab(args = {}, options = {}) {
         },
         paths: {
             labDir,
+            workspaceDir: join(labDir, "workspace"),
             snapshotsDir: join(labDir, "snapshots"),
             artifactsDir: join(labDir, "artifacts"),
+            exportsDir: join(ctx.ownerRoot, "exports", labId),
         },
         runtime: null,
         snapshots: [],
+        fileOperations: [],
     };
     writeLab(ctx, lab);
     return { ok: true, ownerId: ctx.owner, lab };
@@ -277,6 +389,88 @@ export function snapshotLab(action, args = {}, options = {}) {
     return { ok: true, ownerId: ctx.owner, lab, snapshotName, action, disk };
 }
 
+export function syncWorkspace(args = {}, options = {}) {
+    const ctx = context(options);
+    const loaded = readLab(ctx, String(args.labId || ""));
+    if (!loaded.ok) return loaded;
+    const sourceInput = boundedUserPath(args.sourcePath || options.workspaceRoot || process.cwd(), "source-path");
+    if (!sourceInput.ok) return sourceInput;
+    const sourcePath = resolve(sourceInput.path);
+    const allowedRoots = (options.allowedWorkspaceRoots || [options.workspaceRoot || process.cwd()]).map((root) => resolve(root));
+    if (!pathInsideAny(allowedRoots, sourcePath)) {
+        return { ok: false, error: "workspace-source-outside-allowed-roots", sourcePath, allowedRoots };
+    }
+    const policy = normalizePolicy(args);
+    const plan = collectCopyPlan(sourcePath, policy);
+    if (!plan.ok) return plan;
+    const workspaceDir = loaded.lab.paths?.workspaceDir || join(loaded.lab.paths.labDir, "workspace");
+    if (!inside(loaded.lab.paths.labDir, workspaceDir)) return { ok: false, error: "workspace-destination-outside-lab" };
+    const copied = copyPlanTo(plan, workspaceDir, args.replace !== false);
+    if (!copied.ok) return copied;
+    const completedAt = nowIso(options);
+    const lab = recordFileOperation(ctx, loaded.lab, {
+        type: "sync_workspace",
+        sourcePath,
+        destinationPath: copied.destinationPath,
+        files: copied.files,
+        bytes: copied.bytes,
+        completedAt,
+    });
+    return { ok: true, ownerId: ctx.owner, lab, result: copied, policy };
+}
+
+function resolveArtifactSource(lab, sourcePath) {
+    const artifactsDir = resolve(lab.paths.artifactsDir);
+    const workspaceDir = resolve(lab.paths.workspaceDir || join(lab.paths.labDir, "workspace"));
+    const raw = sourcePath || artifactsDir;
+    const parsed = boundedUserPath(raw, "source-path");
+    if (!parsed.ok) return parsed;
+    const candidate = resolve(isAbsolute(parsed.path) ? parsed.path : join(artifactsDir, parsed.path));
+    if (!pathInsideAny([artifactsDir, workspaceDir], candidate)) {
+        return { ok: false, error: "artifact-source-outside-lab-roots", sourcePath: candidate, allowedRoots: [artifactsDir, workspaceDir] };
+    }
+    return { ok: true, sourcePath: candidate };
+}
+
+function resolveExportDestination(ctx, lab, destinationPath) {
+    const exportsDir = resolve(lab.paths.exportsDir || join(ctx.ownerRoot, "exports", lab.id));
+    const defaultName = nowIso().replace(/[^0-9A-Za-z._-]+/g, "-");
+    const raw = destinationPath || join(exportsDir, defaultName);
+    const parsed = boundedUserPath(raw, "destination-path");
+    if (!parsed.ok) return parsed;
+    const candidate = resolve(isAbsolute(parsed.path) ? parsed.path : join(exportsDir, parsed.path));
+    const allowedRoots = [exportsDir].map((root) => resolve(root));
+    if (!pathInsideAny(allowedRoots, candidate)) {
+        return { ok: false, error: "artifact-destination-outside-allowed-roots", destinationPath: candidate, allowedRoots };
+    }
+    return { ok: true, destinationPath: candidate };
+}
+
+export function exportArtifacts(args = {}, options = {}) {
+    const ctx = context(options);
+    const loaded = readLab(ctx, String(args.labId || ""));
+    if (!loaded.ok) return loaded;
+    const source = resolveArtifactSource(loaded.lab, args.sourcePath);
+    if (!source.ok) return source;
+    const destination = resolveExportDestination(ctx, loaded.lab, args.destinationPath);
+    if (!destination.ok) return destination;
+    const policy = normalizePolicy(args);
+    const plan = collectCopyPlan(source.sourcePath, policy);
+    if (!plan.ok) return plan;
+    const copied = copyPlanTo(plan, destination.destinationPath, args.replace !== false);
+    if (!copied.ok) return copied;
+    const completedAt = nowIso(options);
+    const lab = recordFileOperation(ctx, loaded.lab, {
+        type: "export_artifacts",
+        sourcePath: source.sourcePath,
+        destinationPath: copied.destinationPath,
+        files: copied.files,
+        bytes: copied.bytes,
+        completedAt,
+    });
+    return { ok: true, ownerId: ctx.owner, lab, result: copied, policy };
+}
+
 export function handleLabTool(name, args = {}, options = {}) {
     if (name === "lab_status") return { ...labProviderStatus(options), labs: listLabs(options).labs };
     if (name === "lab_list") return listLabs(options);
@@ -287,5 +481,7 @@ export function handleLabTool(name, args = {}, options = {}) {
     if (name === "lab_snapshot_create") return snapshotLab("create", args, options);
     if (name === "lab_snapshot_restore") return snapshotLab("restore", args, options);
     if (name === "lab_snapshot_delete") return snapshotLab("delete", args, options);
+    if (name === "lab_sync_workspace") return syncWorkspace(args, options);
+    if (name === "lab_export_artifacts") return exportArtifacts(args, options);
     return { ok: false, error: "unknown-lab-tool", tool: name };
 }

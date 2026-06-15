@@ -1,13 +1,15 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
     createLab,
+    exportArtifacts,
     labProviderStatus,
     listLabs,
     ownerId,
     snapshotLab,
+    syncWorkspace,
     startLab,
     stopLab,
     deleteLab,
@@ -168,5 +170,180 @@ describe("lab-mcp container-QEMU provider", () => {
             ["snapshot", "-a", "clean-base"],
             ["snapshot", "-d", "clean-base"],
         ]);
+    });
+
+    it("syncs an allowed workspace tree into owner-scoped lab state and records metadata", () => {
+        const root = tempRoot();
+        const workspace = mkdtempSync(join(tmpdir(), "ccc-lab-workspace-"));
+        roots.push(workspace);
+        mkdirSync(join(workspace, "src"), { recursive: true });
+        writeFileSync(join(workspace, "README.md"), "hello");
+        writeFileSync(join(workspace, "src", "app.js"), "console.log('ok');");
+        const env = { CCC_DEVICE_LAB_OWNER_BASIS: "ccc-sync:/project/example" };
+        const created = createLab({ name: "Sync VM" }, { env, stateRoot: root });
+        expect(created.ok).toBe(true);
+
+        const synced = syncWorkspace({ labId: "sync-vm", sourcePath: workspace }, {
+            env,
+            stateRoot: root,
+            allowedWorkspaceRoots: [workspace],
+            now: "2026-06-16T01:00:00.000Z",
+        });
+
+        expect(synced.ok).toBe(true);
+        expect(readFileSync(join(created.lab.paths.workspaceDir, "README.md"), "utf8")).toBe("hello");
+        expect(readFileSync(join(created.lab.paths.workspaceDir, "src", "app.js"), "utf8")).toBe("console.log('ok');");
+        expect(synced.result).toEqual(expect.objectContaining({ files: 2, bytes: 23 }));
+        expect(synced.lab.fileOperations).toEqual([
+            expect.objectContaining({
+                type: "sync_workspace",
+                sourcePath: workspace,
+                destinationPath: created.lab.paths.workspaceDir,
+                files: 2,
+                bytes: 23,
+            }),
+        ]);
+    });
+
+    it("exports bounded lab artifacts to an owner-scoped export directory and records metadata", () => {
+        const root = tempRoot();
+        const env = { CCC_DEVICE_LAB_OWNER_BASIS: "ccc-export:/project/example" };
+        const created = createLab({ name: "Export VM" }, { env, stateRoot: root });
+        expect(created.ok).toBe(true);
+        mkdirSync(join(created.lab.paths.artifactsDir, "screens"), { recursive: true });
+        writeFileSync(join(created.lab.paths.artifactsDir, "screens", "shot.txt"), "pixels");
+
+        const exported = exportArtifacts({
+            labId: "export-vm",
+            sourcePath: "screens",
+            destinationPath: "run-1",
+        }, { env, stateRoot: root, now: "2026-06-16T02:00:00.000Z" });
+
+        expect(exported.ok).toBe(true);
+        expect(readFileSync(join(created.lab.paths.exportsDir, "run-1", "shot.txt"), "utf8")).toBe("pixels");
+        expect(exported.lab.fileOperations).toEqual([
+            expect.objectContaining({
+                type: "export_artifacts",
+                sourcePath: join(created.lab.paths.artifactsDir, "screens"),
+                destinationPath: join(created.lab.paths.exportsDir, "run-1"),
+                files: 1,
+                bytes: 6,
+            }),
+        ]);
+    });
+
+    it("rejects workspace source paths outside allowed roots before copying", () => {
+        const root = tempRoot();
+        const workspace = mkdtempSync(join(tmpdir(), "ccc-lab-outside-workspace-"));
+        const allowed = mkdtempSync(join(tmpdir(), "ccc-lab-allowed-workspace-"));
+        roots.push(workspace, allowed);
+        writeFileSync(join(workspace, "file.txt"), "outside");
+        const env = { CCC_DEVICE_LAB_OWNER_BASIS: "ccc-policy:/project/example" };
+        createLab({ name: "Policy VM" }, { env, stateRoot: root });
+
+        const result = syncWorkspace({ labId: "policy-vm", sourcePath: workspace }, {
+            env,
+            stateRoot: root,
+            allowedWorkspaceRoots: [allowed],
+        });
+
+        expect(result).toEqual(expect.objectContaining({
+            ok: false,
+            error: "workspace-source-outside-allowed-roots",
+            sourcePath: workspace,
+            allowedRoots: [allowed],
+        }));
+    });
+
+    it("rejects symlinks and secret-looking filenames before workspace sync", () => {
+        const root = tempRoot();
+        const workspace = mkdtempSync(join(tmpdir(), "ccc-lab-secret-workspace-"));
+        roots.push(workspace);
+        const env = { CCC_DEVICE_LAB_OWNER_BASIS: "ccc-secret:/project/example" };
+        createLab({ name: "Secret VM" }, { env, stateRoot: root });
+
+        writeFileSync(join(workspace, ".env"), "TOKEN=secret");
+        const secret = syncWorkspace({ labId: "secret-vm", sourcePath: workspace }, {
+            env,
+            stateRoot: root,
+            allowedWorkspaceRoots: [workspace],
+        });
+        expect(secret).toEqual(expect.objectContaining({ ok: false, error: "copy-source-secret-looking-file", path: ".env" }));
+
+        rmSync(join(workspace, ".env"));
+        writeFileSync(join(workspace, "target.txt"), "target");
+        symlinkSync(join(workspace, "target.txt"), join(workspace, "link.txt"));
+        const link = syncWorkspace({ labId: "secret-vm", sourcePath: workspace }, {
+            env,
+            stateRoot: root,
+            allowedWorkspaceRoots: [workspace],
+        });
+        expect(link).toEqual(expect.objectContaining({ ok: false, error: "copy-source-symlink-rejected", path: "link.txt" }));
+    });
+
+    it("rejects oversized workspace files and excessive file counts before copying", () => {
+        const root = tempRoot();
+        const workspace = mkdtempSync(join(tmpdir(), "ccc-lab-limit-workspace-"));
+        roots.push(workspace);
+        const env = { CCC_DEVICE_LAB_OWNER_BASIS: "ccc-limits:/project/example" };
+        createLab({ name: "Limit VM" }, { env, stateRoot: root });
+
+        writeFileSync(join(workspace, "big.txt"), "12345");
+        const tooLarge = syncWorkspace({ labId: "limit-vm", sourcePath: workspace, maxFileBytes: 4 }, {
+            env,
+            stateRoot: root,
+            allowedWorkspaceRoots: [workspace],
+        });
+        expect(tooLarge).toEqual(expect.objectContaining({ ok: false, error: "copy-source-file-too-large", path: "big.txt" }));
+
+        rmSync(join(workspace, "big.txt"));
+        writeFileSync(join(workspace, "a.txt"), "a");
+        writeFileSync(join(workspace, "b.txt"), "b");
+        const tooMany = syncWorkspace({ labId: "limit-vm", sourcePath: workspace, maxFiles: 1 }, {
+            env,
+            stateRoot: root,
+            allowedWorkspaceRoots: [workspace],
+        });
+        expect(tooMany).toEqual(expect.objectContaining({ ok: false, error: "copy-source-too-many-files", maxFiles: 1 }));
+
+        const tooLargeTree = syncWorkspace({ labId: "limit-vm", sourcePath: workspace, maxTotalBytes: 1 }, {
+            env,
+            stateRoot: root,
+            allowedWorkspaceRoots: [workspace],
+        });
+        expect(tooLargeTree).toEqual(expect.objectContaining({ ok: false, error: "copy-source-too-large", maxTotalBytes: 1 }));
+    });
+
+    it("rejects artifact source and destination paths outside lab-owned roots", () => {
+        const root = tempRoot();
+        const outside = mkdtempSync(join(tmpdir(), "ccc-lab-outside-artifact-"));
+        roots.push(outside);
+        const env = { CCC_DEVICE_LAB_OWNER_BASIS: "ccc-artifact-policy:/project/example" };
+        createLab({ name: "Artifact Policy VM" }, { env, stateRoot: root });
+
+        const source = exportArtifacts({ labId: "artifact-policy-vm", sourcePath: outside }, { env, stateRoot: root });
+        expect(source).toEqual(expect.objectContaining({
+            ok: false,
+            error: "artifact-source-outside-lab-roots",
+            sourcePath: outside,
+        }));
+
+        const traversal = exportArtifacts({ labId: "artifact-policy-vm", sourcePath: "../escape" }, { env, stateRoot: root });
+        expect(traversal).toEqual(expect.objectContaining({ ok: false, error: "invalid-source-path" }));
+
+        const destination = exportArtifacts({ labId: "artifact-policy-vm", destinationPath: "/tmp/export" }, { env, stateRoot: root });
+        expect(destination).toEqual(expect.objectContaining({
+            ok: false,
+            error: "artifact-destination-outside-allowed-roots",
+            destinationPath: "/tmp/export",
+        }));
+
+        const otherOwner = join(root, "owners", "other-owner", "exports", "artifact-policy-vm");
+        const ownerEscape = exportArtifacts({ labId: "artifact-policy-vm", destinationPath: otherOwner }, { env, stateRoot: root });
+        expect(ownerEscape).toEqual(expect.objectContaining({
+            ok: false,
+            error: "artifact-destination-outside-allowed-roots",
+            destinationPath: otherOwner,
+        }));
     });
 });
