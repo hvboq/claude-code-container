@@ -46,6 +46,25 @@ const DEVICE_BROKER_RECORDING_PROVIDERS = new Map([
     ["windows", "windows-helper-frame-archive"],
     ["macos", "ssh-screencapture-video"],
 ]);
+const DEVICE_BROKER_APPIUM_REQUEST_ALLOWLIST = new Map<string, ReadonlySet<"GET" | "POST" | "DELETE">>([
+    ["/source", new Set(["GET"])],
+    ["/screenshot", new Set(["GET"])],
+    ["/actions", new Set(["POST"])],
+    ["/keys", new Set(["POST"])],
+    ["/back", new Set(["POST"])],
+    ["/orientation", new Set(["POST"])],
+    ["/url", new Set(["POST"])],
+    ["/location", new Set(["POST"])],
+    ["/execute/sync", new Set(["POST"])],
+    ["/appium/device/press_keycode", new Set(["POST"])],
+    ["/appium/device/install_app", new Set(["POST"])],
+    ["/appium/device/activate_app", new Set(["POST"])],
+    ["/appium/device/remove_app", new Set(["POST"])],
+    ["/appium/device/terminate_app", new Set(["POST"])],
+    ["/appium/device/set_clipboard", new Set(["POST"])],
+    ["/appium/device/get_clipboard", new Set(["POST"])],
+    ["/appium/device/app_state", new Set(["POST"])],
+]);
 
 export interface DeviceBrokerOptions {
     cwd?: string;
@@ -100,6 +119,7 @@ type AppiumRequestParamSuccess = AppiumParamSuccess & {
     path: string;
     body: unknown;
 };
+type AppiumRequestBodyValidation = { ok: true } | { ok: false; status: number; error: string; allowed?: string[] };
 type DeviceToolParamError = { ok: false; status: number; error: string; allowed?: string[]; supported?: string[] };
 type DeviceToolParamSuccess = {
     ok: true;
@@ -1843,6 +1863,141 @@ function validateAppiumParams(params: unknown, action: "status" | "record" | "cl
     return { ok: true, backend, stateKey, deviceId };
 }
 
+function allowedAppiumRequests() {
+    return [...DEVICE_BROKER_APPIUM_REQUEST_ALLOWLIST.entries()]
+        .flatMap(([path, methods]) => [...methods].map((method) => `${method} ${path}`));
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+    return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function jsonBodySize(value: unknown) {
+    try {
+        return Buffer.byteLength(JSON.stringify(value), "utf8");
+    } catch {
+        return Infinity;
+    }
+}
+
+function safeText(value: unknown, maxLength = 512): value is string {
+    return typeof value === "string" && value.length > 0 && value.length <= maxLength && !/[\u0000-\u001f]/.test(value);
+}
+
+function safeAbsolutePath(value: unknown) {
+    return safeText(value, 1024) && value.startsWith("/") && !value.includes("..") && !value.includes("://");
+}
+
+function safeAppId(value: unknown) {
+    return safeText(value, 256) && /^[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z][A-Za-z0-9_-]*)+$/.test(value);
+}
+
+function safeAndroidComponent(value: unknown) {
+    return safeText(value, 256) && /^[A-Za-z][A-Za-z0-9_.$]*(?:\.[A-Za-z][A-Za-z0-9_.$]*)*\/\.?[A-Za-z][A-Za-z0-9_.$]*$/.test(value);
+}
+
+function emptyOrPlainBody(body: unknown) {
+    return body === null || isPlainRecord(body);
+}
+
+function validateAndroidShellRequest(command: unknown, args: unknown): AppiumRequestBodyValidation {
+    if (command === "settings" && Array.isArray(args) && args.every((arg) => typeof arg === "string")) {
+        const [verb, namespace, key, value] = args;
+        if (args.length === 4 && verb === "put" && namespace === "system" && key === "accelerometer_rotation" && ["0", "1"].includes(value)) {
+            return { ok: true };
+        }
+        if (args.length === 4 && verb === "put" && namespace === "system" && key === "user_rotation" && ["0", "1", "2", "3"].includes(value)) {
+            return { ok: true };
+        }
+    }
+    if (command === "am" && Array.isArray(args) && args.length === 3 && args[0] === "start" && args[1] === "-n" && safeAndroidComponent(args[2])) {
+        return { ok: true };
+    }
+    if (command === "pm" && Array.isArray(args) && args.length === 2 && args[0] === "clear" && safeAppId(args[1])) {
+        return { ok: true };
+    }
+    return { ok: false, status: 403, error: "disallowed-appium-mobile-shell-command", allowed: ["settings put system accelerometer_rotation", "settings put system user_rotation", "am start -n <component>", "pm clear <package>"] };
+}
+
+function validateAppiumExecuteSyncBody(backend: string, body: unknown): AppiumRequestBodyValidation {
+    if (!isPlainRecord(body) || typeof body.script !== "string") {
+        return { ok: false, status: 400, error: "invalid-appium-execute-sync-body" };
+    }
+    const args = body.args;
+    if (body.script === "mobile: shell") {
+        if (!backend.startsWith("android") || !Array.isArray(args) || args.length !== 1 || !isPlainRecord(args[0])) {
+            return { ok: false, status: 403, error: "disallowed-appium-mobile-shell-command" };
+        }
+        return validateAndroidShellRequest(args[0].command, args[0].args);
+    }
+    if (body.script === "mobile: activeAppInfo" && backend.startsWith("ios") && Array.isArray(args) && args.length === 0) {
+        return { ok: true };
+    }
+    if (body.script === "mobile: pressButton" && backend.startsWith("ios") && Array.isArray(args) && args.length === 1 && isPlainRecord(args[0]) && args[0].name === "home") {
+        return { ok: true };
+    }
+    if ((body.script === "mobile: lock" || body.script === "mobile: unlock") && backend.startsWith("ios") && Array.isArray(args) && args.length === 0) {
+        return { ok: true };
+    }
+    return { ok: false, status: 403, error: "disallowed-appium-mobile-script", allowed: ["mobile: activeAppInfo", "mobile: pressButton home", "mobile: lock", "mobile: unlock", "mobile: shell allowlist"] };
+}
+
+function validateAppiumRequestBody(backend: string, method: "GET" | "POST" | "DELETE", path: string, body: unknown): AppiumRequestBodyValidation {
+    const allowedMethods = DEVICE_BROKER_APPIUM_REQUEST_ALLOWLIST.get(path);
+    if (!allowedMethods?.has(method)) {
+        return { ok: false, status: 403, error: "disallowed-appium-request", allowed: allowedAppiumRequests() };
+    }
+    if (method === "GET") {
+        return body === null ? { ok: true } : { ok: false, status: 400, error: "invalid-appium-request-body" };
+    }
+    if (!emptyOrPlainBody(body)) {
+        return { ok: false, status: 400, error: "invalid-appium-request-body" };
+    }
+    if (path === "/execute/sync") return validateAppiumExecuteSyncBody(backend, body);
+    if (path === "/actions") return isPlainRecord(body) && Array.isArray(body.actions) && body.actions.length > 0 && body.actions.length <= 8
+        ? { ok: true }
+        : { ok: false, status: 400, error: "invalid-appium-actions-body" };
+    if (path === "/keys") return isPlainRecord(body) && safeText(body.text, 4096) && Array.isArray(body.value) && body.value.every((entry) => typeof entry === "string")
+        ? { ok: true }
+        : { ok: false, status: 400, error: "invalid-appium-keys-body" };
+    if (path === "/back") return isPlainRecord(body) && Object.keys(body).length === 0
+        ? { ok: true }
+        : { ok: false, status: 400, error: "invalid-appium-back-body" };
+    if (path === "/orientation") return isPlainRecord(body) && typeof body.orientation === "string" && ["PORTRAIT", "LANDSCAPE"].includes(body.orientation)
+        ? { ok: true }
+        : { ok: false, status: 400, error: "invalid-appium-orientation-body" };
+    if (path === "/url") return isPlainRecord(body) && safeText(body.url, 2048) && /^[a-z][a-z0-9+.-]*:/i.test(body.url)
+        ? { ok: true }
+        : { ok: false, status: 400, error: "invalid-appium-url-body" };
+    if (path === "/location") {
+        const location = isPlainRecord(body) ? body.location : null;
+        return isPlainRecord(location)
+            && typeof location.latitude === "number" && Number.isFinite(location.latitude) && location.latitude >= -90 && location.latitude <= 90
+            && typeof location.longitude === "number" && Number.isFinite(location.longitude) && location.longitude >= -180 && location.longitude <= 180
+            && (location.altitude === undefined || (typeof location.altitude === "number" && Number.isFinite(location.altitude)))
+            ? { ok: true }
+            : { ok: false, status: 400, error: "invalid-appium-location-body" };
+    }
+    if (path === "/appium/device/press_keycode") return backend.startsWith("android") && isPlainRecord(body) && Number.isInteger(body.keycode) && Number(body.keycode) >= 0 && Number(body.keycode) <= 300
+        ? { ok: true }
+        : { ok: false, status: 403, error: "disallowed-appium-press-keycode" };
+    if (path === "/appium/device/install_app") return isPlainRecord(body) && safeAbsolutePath(body.appPath)
+        ? { ok: true }
+        : { ok: false, status: 400, error: "invalid-appium-install-app-body" };
+    if (["/appium/device/activate_app", "/appium/device/remove_app", "/appium/device/terminate_app", "/appium/device/app_state"].includes(path)) {
+        return isPlainRecord(body) && safeAppId(body.appId)
+            ? { ok: true }
+            : { ok: false, status: 400, error: "invalid-appium-app-id-body" };
+    }
+    if (path === "/appium/device/set_clipboard") return isPlainRecord(body) && safeText(body.content, 16384) && body.contentType === "plaintext" && (body.label === undefined || safeText(body.label, 128))
+        ? { ok: true }
+        : { ok: false, status: 400, error: "invalid-appium-clipboard-body" };
+    if (path === "/appium/device/get_clipboard") return isPlainRecord(body) && body.contentType === "plaintext"
+        ? { ok: true }
+        : { ok: false, status: 400, error: "invalid-appium-clipboard-body" };
+    return { ok: false, status: 403, error: "disallowed-appium-request", allowed: allowedAppiumRequests() };
+}
+
 function validateAppiumRequestParams(params: unknown): AppiumRequestParamError | AppiumRequestParamSuccess {
     const parsed = validateAppiumParams(params, "request");
     if (!parsed.ok) return parsed;
@@ -1856,9 +2011,11 @@ function validateAppiumRequestParams(params: unknown): AppiumRequestParamError |
         return { ok: false, status: 400, error: "invalid-appium-request-path" };
     }
     const body = input.body ?? null;
-    if (body !== null && (typeof body !== "object" || Buffer.byteLength(JSON.stringify(body), "utf8") > DEVICE_BROKER_RPC_BODY_LIMIT)) {
+    if (body !== null && (!isPlainRecord(body) || jsonBodySize(body) > DEVICE_BROKER_RPC_BODY_LIMIT)) {
         return { ok: false, status: 400, error: "invalid-appium-request-body" };
     }
+    const bodyValidation = validateAppiumRequestBody(parsed.backend, method as "GET" | "POST" | "DELETE", path, body);
+    if (!bodyValidation.ok) return bodyValidation;
     return { ...parsed, method: method as "GET" | "POST" | "DELETE", path, body };
 }
 

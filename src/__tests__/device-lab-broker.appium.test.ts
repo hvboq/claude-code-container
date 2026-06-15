@@ -418,6 +418,39 @@ describe("device-lab host broker Appium session authority", () => {
                 }),
             }));
 
+            const actions = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.appium.request",
+                    params: {
+                        backend: "android-emulator",
+                        deviceId: "pixel-owned",
+                        method: "POST",
+                        path: "/actions",
+                        body: {
+                            actions: [
+                                {
+                                    type: "pointer",
+                                    id: "tap",
+                                    parameters: { pointerType: "touch" },
+                                    actions: [
+                                        { type: "pointerMove", duration: 0, x: 10, y: 20 },
+                                        { type: "pointerDown", button: 0 },
+                                        { type: "pointerUp", button: 0 },
+                                    ],
+                                },
+                            ],
+                        },
+                    },
+                }),
+            });
+            expect(actions.status).toBe(200);
+            expect(await actions.json()).toEqual(expect.objectContaining({
+                ok: true,
+                result: expect.objectContaining({ method: "POST", path: "/actions" }),
+            }));
+
             const deleteSession = await fetch(endpoint, {
                 method: "POST",
                 headers,
@@ -438,6 +471,7 @@ describe("device-lab host broker Appium session authority", () => {
                 "GET /status",
                 "GET /session/ANDROID-BROKER-SESSION-1",
                 "GET /session/ANDROID-BROKER-SESSION-1/source",
+                "POST /session/ANDROID-BROKER-SESSION-1/actions",
                 "DELETE /session/ANDROID-BROKER-SESSION-1",
             ]));
         } finally {
@@ -1159,6 +1193,42 @@ describe("device-lab host broker Appium session authority", () => {
                 ok: false,
                 error: "invalid-appium-request-method",
                 allowed: ["GET", "POST", "DELETE"],
+            }));
+
+            const disallowedPath = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.appium.request",
+                    params: { backend: "android-device", deviceId: "phone-owned", method: "GET", path: "/status" },
+                }),
+            });
+            expect(disallowedPath.status).toBe(403);
+            expect(await disallowedPath.json()).toEqual(expect.objectContaining({
+                ok: false,
+                error: "disallowed-appium-request",
+                allowed: expect.arrayContaining(["GET /source", "POST /actions", "POST /execute/sync"]),
+            }));
+
+            const disallowedShell = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.appium.request",
+                    params: {
+                        backend: "android-device",
+                        deviceId: "phone-owned",
+                        method: "POST",
+                        path: "/execute/sync",
+                        body: { script: "mobile: shell", args: [{ command: "rm", args: ["-rf", "/sdcard"] }] },
+                    },
+                }),
+            });
+            expect(disallowedShell.status).toBe(403);
+            expect(await disallowedShell.json()).toEqual(expect.objectContaining({
+                ok: false,
+                error: "disallowed-appium-mobile-shell-command",
+                allowed: expect.arrayContaining(["pm clear <package>"]),
             }));
         } finally {
             await close(server);

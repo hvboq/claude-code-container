@@ -265,7 +265,20 @@ describe("device-lab MCP broker Appium routing", () => {
                     deviceId: "iphone-owned",
                     method: "POST",
                     path: "/actions",
-                    body: { actions: [] },
+                    body: {
+                        actions: [
+                            {
+                                type: "pointer",
+                                id: "tap",
+                                parameters: { pointerType: "touch" },
+                                actions: [
+                                    { type: "pointerMove", duration: 0, x: 1, y: 2 },
+                                    { type: "pointerDown", button: 0 },
+                                    { type: "pointerUp", button: 0 },
+                                ],
+                            },
+                        ],
+                    },
                     hostCandidates: ["127.0.0.1"],
                     port: address.port,
                     timeoutMs: 500,
