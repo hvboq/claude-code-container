@@ -1443,6 +1443,49 @@ Test-suite structure hardening:
 6. Add broker unit tests with mocked backend commands.
 7. Add backend smoke tests that skip when prerequisites are unavailable.
 
+## Design review follow-up
+
+Independent review confirmed that the lazy-start, host-broker, owner-scoped
+state, physical-device attach/lease, and non-creatable X11 target directions
+are sound. The remaining risk is not the device matrix itself, but the security
+and lifecycle contract around the lab boundary and high-privilege broker tools.
+
+Required hardening before treating the design as production-ready:
+- Define a separate `lab-mcp` contract for `lab.start`, `lab.stop`,
+  `lab.reboot`, `lab.delete`, `lab.sync_workspace`, `lab.export_artifacts`,
+  `lab.open_session`, and `lab.list_targets`. Keep VM/container/cloud provider
+  details behind that contract, and keep device interaction in `device-lab-mcp`.
+- Strengthen owner identity so it includes project path, profile, and worktree
+  identity, not only host/cwd-derived values, and add collision tests for
+  multiple containers from the same host.
+- Restrict Appium proxying with endpoint and capability allowlists. Treat
+  `mobile: shell`, install, remove, clear-app-data, keycode/system controls,
+  location, and network controls as explicitly scoped capabilities.
+- Centralize file and artifact policy for upload/download, recording
+  `localPath`, macOS VM SSH key paths, workspace sync, and artifact export.
+  Enforce owner scratch/artifact roots, symlink rejection, size limits, and
+  secret redaction.
+- Add lease TTL, heartbeat, and recovery semantics for physical Android/iOS
+  devices so host reboot, broker restart, or container teardown cannot leave
+  stale exclusive leases indefinitely.
+- Classify destructive actions and require policy gates for AVD/simulator
+  deletion, simulator erase, app uninstall, app-data clearing, snapshot
+  restore/delete, force delete, and device network/system changes.
+- Normalize target status responses across virtual devices, physical devices,
+  X11 current display, Windows Sandbox, and macOS VM with `targetKind`,
+  `creatable`, `attachable`, `runtimeState`, `readiness`, `leaseState`, and
+  `sessionState`.
+
+Deferred cleanup:
+- Reconcile `device_image_*` terminology with lab provider base-image and
+  snapshot terminology.
+- Generalize `mobile_run_flow` into a target-neutral `device_run_flow` once
+  desktop, VM, and sandbox assertions share the same wait/artifact model.
+- Keep fake-provider CI as the default and add opt-in real-lab smoke tests for
+  Windows/macOS/iOS/Android provider verification.
+- Retire standalone `x11-display` only after compatibility coverage proves the
+  folded `device-lab-mcp` display tools cover the existing behavior.
+
 ## Milestones
 
 1. Foundation
