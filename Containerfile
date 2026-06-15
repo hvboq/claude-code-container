@@ -163,7 +163,7 @@ RUN --mount=type=secret,id=github_token,uid=1000,mode=0444 \
 #   3) COPY server.mjs              ← editing the server alone reuses npm layer
 # ============================================================
 USER root
-RUN mkdir -p /opt/ccc/x11-mcp /opt/ccc/device-lab-mcp && chown -R ccc:ccc /opt/ccc
+RUN mkdir -p /opt/ccc/x11-mcp /opt/ccc/device-lab-mcp /opt/ccc/lab-mcp && chown -R ccc:ccc /opt/ccc
 USER ccc
 COPY --chown=ccc:ccc x11-mcp/package.json x11-mcp/package-lock.json /opt/ccc/x11-mcp/
 RUN cd /opt/ccc/x11-mcp && ~/.local/bin/mise exec node@22 -- npm ci --omit=dev --no-audit --no-fund
@@ -172,6 +172,10 @@ COPY --chown=ccc:ccc device-lab-mcp/package.json device-lab-mcp/package-lock.jso
 RUN cd /opt/ccc/device-lab-mcp && ~/.local/bin/mise exec node@22 -- npm ci --omit=dev --no-audit --no-fund
 COPY --chown=ccc:ccc device-lab-mcp/server.mjs /opt/ccc/device-lab-mcp/server.mjs
 COPY --chown=ccc:ccc device-lab-mcp/src /opt/ccc/device-lab-mcp/src
+COPY --chown=ccc:ccc lab-mcp/package.json lab-mcp/package-lock.json /opt/ccc/lab-mcp/
+RUN cd /opt/ccc/lab-mcp && ~/.local/bin/mise exec node@22 -- npm ci --omit=dev --no-audit --no-fund
+COPY --chown=ccc:ccc lab-mcp/server.mjs /opt/ccc/lab-mcp/server.mjs
+COPY --chown=ccc:ccc lab-mcp/src /opt/ccc/lab-mcp/src
 
 # ============================================================
 # claude-code is installed at runtime and cached in mise volume.

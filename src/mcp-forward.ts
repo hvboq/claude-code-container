@@ -36,6 +36,12 @@ const DEVICE_LAB_CONFIG: McpServerConfig = {
     args: ["--no-config", "exec", "node@22", "--", "node", "/opt/ccc/device-lab-mcp/server.mjs"],
 };
 
+// Lab MCP config (always included, provider operations are gated by lab-runner readiness)
+const LAB_CONFIG: McpServerConfig = {
+    command: "mise",
+    args: ["--no-config", "exec", "node@22", "--", "node", "/opt/ccc/lab-mcp/server.mjs"],
+};
+
 const CODEX_MANAGED_BEGIN = "# ccc-managed-mcp begin";
 const CODEX_MANAGED_END = "# ccc-managed-mcp end";
 
@@ -133,7 +139,7 @@ function stripCodexManagedBlock(configToml: string): string {
 }
 
 function isCodexManagedMcpTable(line: string): boolean {
-    return /^\[mcp_servers\.(?:"?(?:chrome-devtools|x11-display|device-lab)"?)\]\s*$/.test(line.trim());
+    return /^\[mcp_servers\.(?:"?(?:chrome-devtools|x11-display|device-lab|lab)"?)\]\s*$/.test(line.trim());
 }
 
 function isTomlTableHeader(line: string): boolean {
@@ -245,13 +251,17 @@ export function buildMcpConfig(profile?: string): string[] {
     // 3. Always include device-lab (ccc-managed)
     mcpServers["device-lab"] = DEVICE_LAB_CONFIG;
 
-    // 4. Forward host MCP servers
+    // 4. Always include lab (ccc-managed)
+    mcpServers["lab"] = LAB_CONFIG;
+
+    // 5. Forward host MCP servers
     const hostServers = readHostMcpServers();
     for (const [name, server] of Object.entries(hostServers)) {
         // Skip ccc-managed servers
         if (name === "chrome-devtools") continue;
         if (name === "x11-display") continue;
         if (name === "device-lab") continue;
+        if (name === "lab") continue;
         // Skip playwright (legacy, removed)
         if (name === "playwright") continue;
 

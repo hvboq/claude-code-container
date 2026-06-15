@@ -26,6 +26,7 @@ describe("npm package contents", () => {
         expect(files).toContain("dist/index.js");
         expect(files).toContain("dist/x11-mcp/server.mjs");
         expect(files).toContain("dist/device-lab-mcp/server.mjs");
+        expect(files).toContain("dist/lab-mcp/server.mjs");
         expect(files).toContain("Dockerfile");
         expect(files).toContain("Containerfile");
         expect(files).toContain("x11-mcp/package.json");
@@ -43,5 +44,11 @@ describe("npm package contents", () => {
         expect(files).toContain("device-lab-mcp/src/backends/windows-sandbox.mjs");
         expect(files).toContain("device-lab-mcp/src/backends/macos-vm.mjs");
         expect(files).toContain("device-lab-mcp/src/display/x11.mjs");
+        expect(files).toContain("lab-mcp/package.json");
+        expect(files).toContain("lab-mcp/package-lock.json");
+        expect(files).toContain("lab-mcp/server.mjs");
+        expect(files).toContain("lab-mcp/src/server.mjs");
+        expect(files).toContain("lab-mcp/src/provider.mjs");
+        expect(files).toContain("lab-mcp/src/tools.mjs");
     });
 });

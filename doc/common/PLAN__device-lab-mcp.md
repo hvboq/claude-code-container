@@ -241,6 +241,18 @@ Lab-runner container profile status:
 - The image now includes QEMU/KVM userland prerequisites (`qemu-system-x86`,
   `qemu-utils`, `ovmf`, and `cpu-checker`) so a supported lab-runner profile can
   run VMs without manual package installation.
+- `lab-mcp` is now a separate CCC-managed MCP package registered alongside
+  `device-lab-mcp`. It is always discoverable in generated Claude/Codex MCP
+  config, but container-QEMU VM starts are gated by the internal
+  `CCC_LAB_RUNNER=1` and `CCC_LAB_RUNNER_STATUS=ready` diagnostics injected by
+  CCC. Default containers therefore report provider unsupported rather than
+  receiving KVM or host-control privileges.
+- The initial container-QEMU provider stores owner-scoped named lab metadata
+  under `/home/ccc/.ccc/labs` or `CCC_LAB_STATE_DIR`, supports `lab_status`,
+  `lab_list`, `lab_create`, `lab_start`, `lab_stop`, `lab_delete`, and qemu-img
+  snapshot create/restore/delete operations, and constrains image/disk paths to
+  the lab state root. Actual OS image download/provisioning remains out of
+  scope; users or CI should place base images inside the lab state volume.
 
 Provider direction should stay simple: from the agent's perspective there is
 one lab MCP and one lab abstraction. The default provider is a host-level or
@@ -1510,11 +1522,10 @@ Required hardening before treating the design as production-ready:
   and a durable lab state volume only when explicitly selected and supported,
   and must report unsupported diagnostics rather than falling back to unsafe
   host control.
-- Implement the container-native VM lab provider behind the `lab-mcp` provider
-  contract and `lab-runner` profile. This provider should consume the existing
-  `/dev/kvm` and durable `/home/ccc/.ccc/labs` wiring, create named labs with
-  overlays/snapshots/artifacts in the profile-scoped volume, and report
-  unsupported when KVM or the required runtime is unavailable.
+- Container-native VM lab provider baseline is implemented behind the `lab-mcp`
+  provider contract and `lab-runner` profile. Remaining work is richer guest
+  readiness/session attachment, workspace sync, artifact export policy,
+  base-image provisioning, and CI/provider-specific smoke jobs.
 - Owner identity hardening is implemented: host CLI and in-container MCP now
   share a canonical profile/worktree-aware owner basis, with tests covering
   profile separation, worktree separation, broker CLI routing, and MCP context

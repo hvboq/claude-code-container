@@ -193,6 +193,16 @@ describe("buildMcpConfig", () => {
         });
     });
 
+    it("always includes lab with the expected direct-spawn shape", () => {
+        buildMcpConfig();
+        const config = getWrittenConfig();
+        const servers = config.mcpServers as Record<string, unknown>;
+        expect(servers["lab"]).toEqual({
+            command: "mise",
+            args: ["--no-config", "exec", "node@22", "--", "node", "/opt/ccc/lab-mcp/server.mjs"],
+        });
+    });
+
     it("writes ccc-managed MCP servers to Codex config.toml", () => {
         buildMcpConfig();
         const codexConfig = getWrittenCodexConfig();
@@ -205,6 +215,8 @@ describe("buildMcpConfig", () => {
         expect(codexConfig).toContain('"/opt/ccc/x11-mcp/server.mjs"');
         expect(codexConfig).toContain("[mcp_servers.device-lab]");
         expect(codexConfig).toContain('"/opt/ccc/device-lab-mcp/server.mjs"');
+        expect(codexConfig).toContain("[mcp_servers.lab]");
+        expect(codexConfig).toContain('"/opt/ccc/lab-mcp/server.mjs"');
         expect(codexConfig).toContain("# ccc-managed-mcp end");
     });
 
@@ -263,6 +275,9 @@ describe("buildMcpConfig", () => {
         expect(codexConfig).toContain(
             'args = ["--no-config", "exec", "node@22", "--", "node", "/opt/ccc/device-lab-mcp/server.mjs"]',
         );
+        expect(codexConfig).toContain(
+            'args = ["--no-config", "exec", "node@22", "--", "node", "/opt/ccc/lab-mcp/server.mjs"]',
+        );
     });
 
     it("preserves user Codex config while replacing the prior ccc-managed block", () => {
@@ -313,6 +328,10 @@ describe("buildMcpConfig", () => {
                     'command = "mise"',
                     'args = ["old"]',
                     "",
+                    "[mcp_servers.lab]",
+                    'command = "mise"',
+                    'args = ["old"]',
+                    "",
                     "[mcp_servers.user-server]",
                     'command = "user-tool"',
                     "",
@@ -328,6 +347,7 @@ describe("buildMcpConfig", () => {
         expect(codexConfig.match(/\[mcp_servers\.chrome-devtools\]/g)).toHaveLength(1);
         expect(codexConfig.match(/\[mcp_servers\.x11-display\]/g)).toHaveLength(1);
         expect(codexConfig.match(/\[mcp_servers\.device-lab\]/g)).toHaveLength(1);
+        expect(codexConfig.match(/\[mcp_servers\.lab\]/g)).toHaveLength(1);
         expect(codexConfig).not.toContain('args = ["old"]');
         expect(codexConfig).toContain("[mcp_servers.user-server]");
         expect(codexConfig).toContain('[projects."/project/example"]');
@@ -399,6 +419,29 @@ describe("buildMcpConfig", () => {
         const entry = servers["device-lab"] as { command: string; args: string[] };
         expect(entry.command).toBe("mise");
         expect(entry.args).toContain("/opt/ccc/device-lab-mcp/server.mjs");
+    });
+
+    it("does not forward host lab (ccc manages its own)", () => {
+        existsSync.mockImplementation((p: string) => {
+            if (p.endsWith(".claude.json")) return true;
+            return false;
+        });
+        readFileSync.mockImplementation((p: string) => {
+            if (p.endsWith(".claude.json")) {
+                return JSON.stringify({
+                    mcpServers: {
+                        lab: { command: "host-lab", args: [] },
+                    },
+                });
+            }
+            return "{}";
+        });
+        buildMcpConfig();
+        const config = getWrittenConfig();
+        const servers = config.mcpServers as Record<string, unknown>;
+        const entry = servers["lab"] as { command: string; args: string[] };
+        expect(entry.command).toBe("mise");
+        expect(entry.args).toContain("/opt/ccc/lab-mcp/server.mjs");
     });
 
     it("does not forward playwright (legacy, removed)", () => {

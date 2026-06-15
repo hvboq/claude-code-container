@@ -1,0 +1,14 @@
+const LAB_ID = { type: "string", maxLength: 128 };
+const LAB_NAME = { type: "string", maxLength: 128 };
+
+export const TOOLS = [
+    { name: "lab_status", description: "Inspect lab-mcp provider readiness and owner-scoped lab state", inputSchema: { type: "object", properties: {}, required: [] } },
+    { name: "lab_list", description: "List owner-scoped named labs without starting VMs", inputSchema: { type: "object", properties: {}, required: [] } },
+    { name: "lab_create", description: "Create owner-scoped container-QEMU lab metadata in the lab-runner state root", inputSchema: { type: "object", properties: { name: LAB_NAME, labId: LAB_ID, sourceImage: { type: "string" }, memoryMb: { type: "number", minimum: 128, maximum: 131072 }, cpus: { type: "number", minimum: 1, maximum: 128 }, force: { type: "boolean" } }, required: ["name"] } },
+    { name: "lab_start", description: "Start or plan a named lab VM lazily through the container-QEMU provider", inputSchema: { type: "object", properties: { labId: LAB_ID, dryRun: { type: "boolean" } }, required: ["labId"] } },
+    { name: "lab_stop", description: "Stop a running owner-scoped lab VM while preserving named lab state", inputSchema: { type: "object", properties: { labId: LAB_ID, force: { type: "boolean" } }, required: ["labId"] } },
+    { name: "lab_delete", description: "Delete stopped owner-scoped lab metadata, overlays, snapshots, and artifacts", inputSchema: { type: "object", properties: { labId: LAB_ID, force: { type: "boolean" } }, required: ["labId"] } },
+    { name: "lab_snapshot_create", description: "Create an owner-scoped lab snapshot record and qemu-img snapshot when a disk is present", inputSchema: { type: "object", properties: { labId: LAB_ID, snapshotName: LAB_NAME }, required: ["labId", "snapshotName"] } },
+    { name: "lab_snapshot_restore", description: "Restore an owner-scoped stopped lab to a named qemu-img snapshot when available", inputSchema: { type: "object", properties: { labId: LAB_ID, snapshotName: LAB_NAME }, required: ["labId", "snapshotName"] } },
+    { name: "lab_snapshot_delete", description: "Delete an owner-scoped lab snapshot record and qemu-img snapshot when available", inputSchema: { type: "object", properties: { labId: LAB_ID, snapshotName: LAB_NAME }, required: ["labId", "snapshotName"] } },
+];

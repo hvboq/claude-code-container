@@ -1,0 +1,81 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { mkdirSync, mkdtempSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+const repoRoot = join(__dirname, "../..");
+const TIMEOUT = 30000;
+
+describe("lab-mcp foundation", () => {
+    let client: Client;
+    let homeDir: string;
+    let stateRoot: string;
+
+    beforeAll(async () => {
+        homeDir = mkdtempSync(join(tmpdir(), "ccc-lab-mcp-home-"));
+        stateRoot = join(homeDir, "labs");
+        mkdirSync(stateRoot, { recursive: true });
+        const transport = new StdioClientTransport({
+            command: process.execPath,
+            args: [join(repoRoot, "lab-mcp/server.mjs")],
+            env: {
+                HOME: homeDir,
+                NODE_ENV: "test",
+                CCC_LAB_STATE_DIR: stateRoot,
+                CCC_DEVICE_LAB_OWNER_BASIS: "ccc-lab-mcp-test:/project/example",
+            },
+        });
+        client = new Client({ name: "ccc-lab-mcp-test-client", version: "1.0.0" }, { capabilities: {} });
+        await client.connect(transport);
+    }, TIMEOUT);
+
+    afterAll(async () => {
+        await client?.close();
+        rmSync(homeDir, { recursive: true, force: true });
+    }, TIMEOUT);
+
+    it("lists lab lifecycle tools", { timeout: TIMEOUT }, async () => {
+        const result = await client.listTools();
+        const names = result.tools.map((tool) => tool.name);
+        expect(names).toEqual(expect.arrayContaining([
+            "lab_status",
+            "lab_list",
+            "lab_create",
+            "lab_start",
+            "lab_stop",
+            "lab_delete",
+            "lab_snapshot_create",
+            "lab_snapshot_restore",
+            "lab_snapshot_delete",
+        ]));
+    });
+
+    it("reports unsupported by default and still stores named lab metadata", { timeout: TIMEOUT }, async () => {
+        const status = await client.callTool({ name: "lab_status", arguments: {} });
+        const statusPayload = JSON.parse(((status.content as Array<{ text?: string }>)[0].text ?? "{}"));
+        expect(statusPayload).toEqual(expect.objectContaining({
+            ok: true,
+            provider: "container-qemu",
+            available: false,
+            status: "unsupported",
+            stateRoot,
+        }));
+
+        const created = await client.callTool({ name: "lab_create", arguments: { name: "MCP Lab" } });
+        const createPayload = JSON.parse(((created.content as Array<{ text?: string }>)[0].text ?? "{}"));
+        expect(createPayload).toEqual(expect.objectContaining({
+            ok: true,
+            lab: expect.objectContaining({ id: "mcp-lab", runtimeState: "stopped" }),
+        }));
+
+        const start = await client.callTool({ name: "lab_start", arguments: { labId: "mcp-lab" } });
+        expect(start.isError).toBe(true);
+        const startPayload = JSON.parse(((start.content as Array<{ text?: string }>)[0].text ?? "{}"));
+        expect(startPayload).toEqual(expect.objectContaining({
+            ok: false,
+            error: "lab-provider-unsupported",
+        }));
+    });
+});
