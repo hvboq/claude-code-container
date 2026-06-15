@@ -178,6 +178,72 @@ macOS VMs run on macOS hosts, and Android Emulator should run on the host unless
 the user explicitly opts into a special container/KVM setup. The MCP server in
 the container is a client and router, not the owner of host virtualization.
 
+The host boundary is a security boundary, not just an implementation detail.
+CCC must not give an AI agent a general-purpose host command channel merely so
+it can run provider E2E tests. Host-provider verification should run through a
+separate lab MCP whose authority is limited to isolated lab lifecycle,
+console/session connection, bounded file/artifact transfer, and lab teardown.
+The public concept is a `lab`, not a raw VM controller: VM, cloud worker,
+physical bench host, and privileged KVM container are provider implementations
+hidden behind the same contract. Installing CCC, syncing the candidate build,
+starting CCC inside the lab, and calling device-lab tools are test steps
+performed inside that isolated lab, not privileged host operations exposed to
+the agent.
+
+Lab terminology should remain small and stable:
+- `lab`: isolated execution environment rented by the agent.
+- `target`: OS, device, screen, simulator, sandbox, or app surface inside a lab.
+- `session`: current observable/control connection to a target.
+- `provider`: backend that creates labs; hidden from normal agent workflows.
+- `lease`: scoped permission to use a physical device.
+
+The primary debugging UX is an interactive lab session, not an opaque job
+queue. The agent starts or resumes a lab, syncs the candidate workspace, opens
+a session to a target, calls allowlisted device-lab tools step by step,
+inspects screenshots/logs/artifacts, edits code in its normal workspace, syncs
+again, and repeats. Batch smoke jobs are still useful for CI and nightly runs,
+but they should be a shortcut over the same lab/session model rather than a
+separate product path. The lab MCP must not expose arbitrary host shell,
+service-manager, filesystem, Hyper-V, or device-control authority. If a fully
+isolated Windows validation environment is needed, use a disposable Windows VM
+as the lab host and run Windows Sandbox, Android Emulator, and CCC inside that
+lab; do not treat Windows Sandbox itself as the privileged orchestration host
+for nested providers.
+
+Running the lab MCP inside a Linux container is allowed only for an
+explicit lab-runner profile, not for the default CCC agent container. That
+profile may receive `/dev/kvm`, TAP/user-mode networking, and a bounded VM image
+workspace so it can launch Linux or Android-capable VMs from inside the
+container. It still must not receive broad host mounts, Docker socket access, or
+host shell access. If KVM/nested virtualization is unavailable, the same
+lab MCP should degrade to a remote/disposable lab provider instead of
+falling back to slow or privileged host control.
+
+Provider direction should stay simple: from the agent's perspective there is
+one lab MCP and one lab abstraction. The default provider is a host-level or
+remote disposable lab runner because it keeps virtualization outside the
+default agent container and works across Windows/macOS/Linux labs. A privileged
+Linux KVM container is only an optional implementation provider for CI hosts
+that explicitly enable a lab-runner profile. Direct host Windows Sandbox is a
+device-lab backend or a target tested inside a Windows lab VM, not the lab
+control layer itself. Do not build separate first-class control paths for
+"host sandbox runner", "container VM runner", and "host VM runner"; implement
+provider plugins behind the same lab MCP contract so the agent workflow does
+not change.
+
+Persistence should be explicit rather than always disposable. Development uses
+a named lab with snapshot/restore by default so SDK caches, Appium installs,
+workspace state, and OS readiness do not disappear on every test or host
+reboot. CI uses throwaway labs by default. A retain-on-failure run starts from a
+clean snapshot, cleans up on success, and preserves the failed lab plus
+artifacts for debugging. Persistent pieces are lab definitions, base images,
+cache disks, optional workspace disks, snapshots, and exported artifacts.
+Disposable pieces are run overlays, transient Appium/container processes, temp
+logs, and device leases. Host repository bind mounts, host home mounts,
+Docker socket access, raw host disks, and arbitrary VM filesystem export remain
+out of scope; workspace sync and artifact export must use bounded paths and
+policy checks for symlinks, size, executable bits, and secrets.
+
 Appium follows the same rule. Appium is an automation bridge, not a VM or
 simulator runtime. For iOS Simulator, physical iOS, and host-backed Android
 emulators/devices, the durable target state and Appium process/session metadata
@@ -815,6 +881,12 @@ Physical Android device attachment status:
   helper processes, clear volatile metadata, mark the physical attachment
   detached, and release the host-wide hardware lock, but it never sends
   `adb emu kill` to physical-device serials.
+- In a dedicated real-device lab, an Android phone that is already connected by
+  USB, trusted by ADB, and visible as `device` can participate in unattended
+  smoke tests after the lab runner assigns an owner lease. The test harness may
+  attach, run non-destructive commands, collect screenshots/UI dumps/Appium
+  evidence, and detach/release the lease, but it must not assume it can approve
+  the Android trust prompt or physically reconnect the cable.
 
 ### iOS Simulator
 
@@ -942,6 +1014,14 @@ Physical iOS device attachment status:
   Teardown cleanup also marks the attachment detached and releases the
   host-wide hardware lock so later CCC owners can attach the same trusted
   device.
+- In a dedicated real-device lab, an iPhone/iPad that is already connected by
+  USB, trusted by the macOS host, has Developer Mode/signing prerequisites
+  satisfied, and is visible to Xcode tooling can participate in unattended smoke
+  tests after the lab runner assigns an owner lease. The harness may attach,
+  validate Xcode/Appium/XCUITest readiness, run non-destructive screenshot/UI/app
+  checks, collect artifacts, and detach/release the lease, but it must not try
+  to bypass the iOS trust prompt, unlock the device, accept Developer Mode
+  prompts, or create signing/provisioning state on behalf of the user.
 - `mobile_session_status` reports lazy Appium/XCUITest discovery and current
   session metadata for the attached physical device.
 - `mobile_dump_ui`, `device_screenshot`, and `mobile_screenshot` lazily start

@@ -30,3 +30,4 @@ doc/harness/.hygiene-session-count
 doc/harness/.hygiene-last-run
 doc/harness/.hygiene-observe.log
 doc/harness/runtime/
+doc/harness/goals/
