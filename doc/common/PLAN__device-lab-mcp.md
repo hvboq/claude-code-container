@@ -244,6 +244,27 @@ Docker socket access, raw host disks, and arbitrary VM filesystem export remain
 out of scope; workspace sync and artifact export must use bounded paths and
 policy checks for symlinks, size, executable bits, and secrets.
 
+Persistence is tied to the provider's durable state root, not to whether the
+provider launches VMs from the host or from a privileged lab-runner container.
+Every provider must expose the same lab state model: a durable metadata record,
+base image reference, writable overlay/root disk, cache disk, optional workspace
+disk, snapshot list, artifact export directory, TTL, owner, and current runtime
+PID/handle if running. For a host-level provider, that state root lives in the
+host broker namespace, for example under an owner-scoped `~/.ccc/labs` or
+service-managed data directory. For a container-KVM provider, the state root is
+a named persistent volume or explicitly mounted lab-runner data directory owned
+by the lab service, not the short-lived CCC agent container filesystem. The
+default CCC container may be deleted without deleting named labs; it should only
+hold client-side connection metadata.
+
+`lab.stop` stops runtime processes but keeps named-lab state. `lab.delete`
+removes the named lab's metadata, overlays, workspace disk, snapshots, and
+artifacts after the provider confirms no runtime handle remains. `lab.prune`
+removes expired throwaway labs, old retained-failure labs, and cache entries
+according to quotas. If the host reboots, providers recover by reconciling
+metadata against runtime handles: labs with disks but no running VM become
+`stopped`, and stale locks/leases are cleared only after owner and TTL checks.
+
 Appium follows the same rule. Appium is an automation bridge, not a VM or
 simulator runtime. For iOS Simulator, physical iOS, and host-backed Android
 emulators/devices, the durable target state and Appium process/session metadata
