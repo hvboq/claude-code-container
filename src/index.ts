@@ -33,6 +33,7 @@ import {
     getClaudeJsonFile,
     collectForwardedEnv,
     writeEnvFile,
+    LAB_RUNNER_PROFILE_NAME,
 } from "./utils.js";
 
 import { ensureClipboardServer } from "./clipboard-server.js";
@@ -101,6 +102,7 @@ import { getToolByName, getAllTools, getAllCredentialMounts, getDefaultTool, typ
 import { resolveTool, getDefaultToolPreference, setDefaultToolPreference } from "./tool-detect.js";
 import { formatRuntimeSummary, runtimeCli, setRuntimeOverride } from "./container-runtime.js";
 import { devicesCli } from "./device-lab-admin.js";
+import { labsCli } from "./lab-runner-admin.js";
 
 
 const __filename = fileURLToPath(import.meta.url);
@@ -986,6 +988,10 @@ CONTAINER MANAGEMENT:
     ccc devices admin list --all
     ccc devices admin stop --all
     ccc devices admin prune
+    ccc labs                Show lab-runner container VM readiness
+    ccc labs smoke          Non-starting lab-runner VM readiness smoke check
+    ccc labs shell          Open bash in the built-in lab-runner profile
+    ccc labs run <command>  Run a command in the built-in lab-runner profile
     ccc runtime             Show detected container runtime
     ccc clean               Clean stopped containers and images
     ccc clean --volumes     Also remove cached volumes
@@ -1170,6 +1176,28 @@ async function main(): Promise<void> {
 
         case "devices": {
             const status = devicesCli(cmdArgs.slice(1), cwd, profile);
+            process.exit(status);
+            break;
+        }
+
+        case "labs": {
+            const subcommand = cmdArgs[1] || "status";
+            if (subcommand === "shell") {
+                ensureProfile(LAB_RUNNER_PROFILE_NAME);
+                await exec(cwd, ["bash"], { ...envOpt }, LAB_RUNNER_PROFILE_NAME);
+                break;
+            }
+            if (subcommand === "run") {
+                const labCommand = cmdArgs.slice(2);
+                if (labCommand.length === 0) {
+                    console.error("Usage: ccc labs run <command>");
+                    process.exit(1);
+                }
+                ensureProfile(LAB_RUNNER_PROFILE_NAME);
+                await exec(cwd, labCommand, { ...envOpt }, LAB_RUNNER_PROFILE_NAME);
+                break;
+            }
+            const status = labsCli(cmdArgs.slice(1), cwd);
             process.exit(status);
             break;
         }

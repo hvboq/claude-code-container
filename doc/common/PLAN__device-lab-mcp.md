@@ -222,6 +222,10 @@ falling back to slow or privileged host control.
 Lab-runner container profile status:
 - `lab-runner` is a built-in CCC profile, so it can be selected without creating
   a custom profile directory first.
+- `ccc labs status` and `ccc labs smoke` expose a zero-configuration,
+  non-starting readiness view for agents and users. `ccc labs shell` and
+  `ccc labs run <command>` enter the built-in `lab-runner` profile without
+  requiring the user to set `CCC_PROFILE`.
 - The default CCC container remains unchanged: it does not receive lab-runner
   state mounts, `CCC_LAB_RUNNER` environment, `/dev/kvm`, `--group-add`, or
   `--privileged`.

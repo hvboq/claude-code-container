@@ -60,6 +60,9 @@ ccc stop                   # Stop container
 ccc rm                     # Remove container
 ccc status                 # Show all containers
 ccc doctor                 # Health check
+ccc labs                   # Show lab-runner container VM readiness
+ccc labs smoke             # Non-starting lab-runner VM smoke check
+ccc labs shell             # Open bash in the built-in lab-runner profile
 ccc clean                  # Clean stopped containers/images
 ccc runtime                # Print detected container runtime + flavor
 ccc ui                     # Launch the desktop app (Tauri 2). Set CCC_DEV=1 for live reload.
