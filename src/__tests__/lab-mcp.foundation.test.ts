@@ -45,6 +45,7 @@ describe("lab-mcp foundation", () => {
             "lab_image_list",
             "lab_image_import",
             "lab_create",
+            "lab_disk_materialize",
             "lab_start",
             "lab_reboot",
             "lab_stop",
@@ -84,6 +85,14 @@ describe("lab-mcp foundation", () => {
         expect(startPayload).toEqual(expect.objectContaining({
             ok: false,
             error: "lab-provider-unsupported",
+        }));
+
+        const materialize = await client.callTool({ name: "lab_disk_materialize", arguments: { labId: "mcp-lab" } });
+        expect(materialize.isError).toBe(true);
+        const materializePayload = JSON.parse(((materialize.content as Array<{ text?: string }>)[0].text ?? "{}"));
+        expect(materializePayload).toEqual(expect.objectContaining({
+            ok: false,
+            error: "source-image-not-found",
         }));
 
         const targets = await client.callTool({ name: "lab_list_targets", arguments: {} });

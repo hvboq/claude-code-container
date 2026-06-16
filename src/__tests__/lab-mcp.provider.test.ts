@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
-import { join } from "path";
+import { dirname, join } from "path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
     createLab,
@@ -10,6 +10,7 @@ import {
     listImages,
     listLabs,
     listTargets,
+    materializeDisk,
     openSession,
     ownerId,
     probeReadiness,
@@ -269,20 +270,24 @@ describe("lab-mcp container-QEMU provider", () => {
             CCC_LAB_RUNNER: "1",
             CCC_LAB_RUNNER_STATUS: "ready",
         };
-        const created = createLab({ name: "Ready VM" }, { env, stateRoot: root });
+        mkdirSync(join(root, "images"), { recursive: true });
+        writeFileSync(join(root, "images", "ready.qcow2"), "base");
+        const created = createLab({ name: "Ready VM", sourceImage: "images/ready.qcow2" }, { env, stateRoot: root });
         expect(created.ok).toBe(true);
 
         const dryRun = startLab({ labId: "ready-vm", dryRun: true }, {
             env,
             stateRoot: root,
             qemuPath: "/usr/bin/qemu-system-x86_64",
+            qemuImgPath: "/usr/bin/qemu-img",
             kvmAvailable: true,
         });
         expect(dryRun).toEqual(expect.objectContaining({
             ok: true,
             dryRun: true,
             command: "/usr/bin/qemu-system-x86_64",
-            args: expect.arrayContaining(["-machine", "q35,accel=kvm:tcg"]),
+            materialized: expect.objectContaining({ ok: true, dryRun: true }),
+            args: expect.arrayContaining(["-machine", "q35,accel=kvm:tcg", `file=${created.lab.image.diskImage},if=virtio,format=qcow2`]),
         }));
         expect(JSON.stringify(dryRun)).not.toContain("qemu-monitor.sock");
 
@@ -291,9 +296,14 @@ describe("lab-mcp container-QEMU provider", () => {
             env,
             stateRoot: root,
             qemuPath: "/usr/bin/qemu-system-x86_64",
+            qemuImgPath: "/usr/bin/qemu-img",
             kvmAvailable: true,
             commandRunner: (command: string, args: string[]) => {
                 calls.push({ command, args });
+                if (command.endsWith("qemu-img")) {
+                    writeFileSync(args[args.length - 1], "overlay");
+                    return { ok: true, command, args };
+                }
                 return { ok: true, pid: 4242, command, args };
             },
         });
@@ -301,7 +311,16 @@ describe("lab-mcp container-QEMU provider", () => {
         expect(started.lab.runtimeState).toBe("running");
         expect(started.lab.runtime.pid).toBe(4242);
         expect(JSON.stringify(started)).not.toContain("qemu-monitor.sock");
-        expect(calls).toHaveLength(1);
+        expect(started.materialized).toEqual(expect.objectContaining({ ok: true, materialized: true }));
+        expect(calls).toHaveLength(2);
+        expect(calls[0]).toEqual(expect.objectContaining({
+            command: "/usr/bin/qemu-img",
+            args: expect.arrayContaining(["create", "-f", "qcow2"]),
+        }));
+        expect(calls[1]).toEqual(expect.objectContaining({
+            command: "/usr/bin/qemu-system-x86_64",
+            args: expect.arrayContaining([expect.stringContaining(join("ready-vm", "disks", "root.qcow2"))]),
+        }));
 
         const killed: number[] = [];
         const stopped = stopLab({ labId: "ready-vm" }, {
@@ -316,6 +335,288 @@ describe("lab-mcp container-QEMU provider", () => {
         const deleted = deleteLab({ labId: "ready-vm" }, { env, stateRoot: root });
         expect(deleted).toEqual(expect.objectContaining({ ok: true, labId: "ready-vm", deleted: true }));
         expect(listLabs({ env, stateRoot: root }).labs).toEqual([]);
+    });
+
+    it("materializes owner-scoped qcow2 overlay disks with qemu-img", () => {
+        const root = tempRoot();
+        const env = {
+            CCC_DEVICE_LAB_OWNER_BASIS: "ccc-materialize:/project/example",
+            CCC_LAB_RUNNER: "1",
+            CCC_LAB_RUNNER_STATUS: "ready",
+        };
+        mkdirSync(join(root, "images"), { recursive: true });
+        writeFileSync(join(root, "images", "base.qcow2"), "base");
+        const created = createLab({ name: "Materialize VM", sourceImage: "images/base.qcow2" }, { env, stateRoot: root });
+        expect(created.ok).toBe(true);
+
+        const commands: Array<{ command: string; args: string[] }> = [];
+        const dryRun = materializeDisk({ labId: "materialize-vm", dryRun: true }, {
+            env,
+            stateRoot: root,
+            qemuImgPath: "/usr/bin/qemu-img",
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+        });
+        expect(dryRun).toEqual(expect.objectContaining({
+            ok: true,
+            dryRun: true,
+            plan: expect.objectContaining({
+                command: "/usr/bin/qemu-img",
+                args: ["create", "-f", "qcow2", "-F", "qcow2", "-b", join(root, "images", "base.qcow2"), created.lab.image.diskImage],
+            }),
+        }));
+        const startDryRun = startLab({ labId: "materialize-vm", dryRun: true }, {
+            env,
+            stateRoot: root,
+            qemuImgPath: "/usr/bin/qemu-img",
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+        });
+        expect(startDryRun).toEqual(expect.objectContaining({
+            ok: true,
+            dryRun: true,
+            materialized: expect.objectContaining({
+                ok: true,
+                dryRun: true,
+                diskImage: created.lab.image.diskImage,
+            }),
+            args: expect.arrayContaining([`file=${created.lab.image.diskImage},if=virtio,format=qcow2`]),
+        }));
+
+        const materialized = materializeDisk({ labId: "materialize-vm" }, {
+            env,
+            stateRoot: root,
+            qemuImgPath: "/usr/bin/qemu-img",
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: (command: string, args: string[]) => {
+                commands.push({ command, args });
+                writeFileSync(args[args.length - 1], "overlay");
+                return { ok: true, command, args };
+            },
+            now: "2026-06-16T05:00:00.000Z",
+        });
+        expect(materialized).toEqual(expect.objectContaining({
+            ok: true,
+            materialized: true,
+            disk: expect.objectContaining({
+                kind: "qcow2-overlay",
+                backingFormat: "qcow2",
+                backingPath: join(root, "images", "base.qcow2"),
+            }),
+        }));
+        expect(commands).toEqual([
+            { command: "/usr/bin/qemu-img", args: ["create", "-f", "qcow2", "-F", "qcow2", "-b", join(root, "images", "base.qcow2"), created.lab.image.diskImage] },
+        ]);
+        expect(readFileSync(created.lab.image.diskImage, "utf8")).toBe("overlay");
+
+        const reused = materializeDisk({ labId: "materialize-vm" }, { env, stateRoot: root });
+        expect(reused).toEqual(expect.objectContaining({ ok: true, materialized: false, reused: true }));
+    });
+
+    it("recovers missing disk directories and keeps dry-run planning zero-config", () => {
+        const root = tempRoot();
+        const readyEnv = {
+            CCC_DEVICE_LAB_OWNER_BASIS: "ccc-materialize-recovery:/project/example",
+            CCC_LAB_RUNNER: "1",
+            CCC_LAB_RUNNER_STATUS: "ready",
+        };
+        mkdirSync(join(root, "images"), { recursive: true });
+        writeFileSync(join(root, "images", "base.qcow2"), "base");
+        const created = createLab({ name: "Recovery VM", sourceImage: "images/base.qcow2" }, { env: readyEnv, stateRoot: root });
+        expect(created.ok).toBe(true);
+        rmSync(dirname(created.lab.image.diskImage), { recursive: true, force: true });
+        const recovered = materializeDisk({ labId: "recovery-vm" }, {
+            env: readyEnv,
+            stateRoot: root,
+            qemuImgPath: "/usr/bin/qemu-img",
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: (_command: string, args: string[]) => {
+                writeFileSync(args[args.length - 1], "overlay");
+                return { ok: true, args };
+            },
+        });
+        expect(recovered).toEqual(expect.objectContaining({ ok: true, materialized: true, diskImage: created.lab.image.diskImage }));
+        expect(readFileSync(created.lab.image.diskImage, "utf8")).toBe("overlay");
+
+        const unsupportedEnv = { CCC_DEVICE_LAB_OWNER_BASIS: "ccc-materialize-recovery:/project/example" };
+        rmSync(created.lab.image.diskImage, { force: true });
+        const dryRun = startLab({ labId: "recovery-vm", dryRun: true }, { env: unsupportedEnv, stateRoot: root });
+        expect(dryRun).toEqual(expect.objectContaining({
+            ok: true,
+            dryRun: true,
+            providerStatus: expect.objectContaining({ available: false }),
+            materialized: expect.objectContaining({
+                ok: true,
+                dryRun: true,
+                plan: expect.objectContaining({
+                    command: expect.any(String),
+                    args: expect.arrayContaining([created.lab.image.diskImage]),
+                }),
+            }),
+            args: expect.arrayContaining([`file=${created.lab.image.diskImage},if=virtio,format=qcow2`]),
+        }));
+    });
+
+    it("does not boot stale disk metadata for source-less labs", () => {
+        const root = tempRoot();
+        const env = {
+            CCC_DEVICE_LAB_OWNER_BASIS: "ccc-stale-disk:/project/example",
+            CCC_LAB_RUNNER: "1",
+            CCC_LAB_RUNNER_STATUS: "ready",
+        };
+        const created = createLab({ name: "Stale Disk VM" }, { env, stateRoot: root });
+        expect(created.ok).toBe(true);
+        const labPath = join(root, "owners", ownerId(env), "labs", "stale-disk-vm", "lab.json");
+        const metadata = JSON.parse(readFileSync(labPath, "utf8"));
+        writeFileSync(labPath, `${JSON.stringify({ ...metadata, image: { ...metadata.image, disk: { kind: "qcow2-overlay", path: created.lab.image.diskImage } } }, null, 2)}\n`);
+        const commands: Array<{ command: string; args: string[] }> = [];
+        const started = startLab({ labId: "stale-disk-vm" }, {
+            env,
+            stateRoot: root,
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            qemuImgPath: "/usr/bin/qemu-img",
+            kvmAvailable: true,
+            commandRunner: (command: string, args: string[]) => {
+                commands.push({ command, args });
+                return { ok: true, pid: 2222, command, args };
+            },
+        });
+        expect(started).toEqual(expect.objectContaining({ ok: true }));
+        expect(commands).toHaveLength(1);
+        expect(commands[0].args.join("\n")).not.toContain("-drive");
+        expect(commands[0].args.join("\n")).not.toContain(created.lab.image.diskImage);
+    });
+
+    it("canonicalizes tampered disk metadata paths and refuses running labs", () => {
+        const root = tempRoot();
+        const env = {
+            CCC_DEVICE_LAB_OWNER_BASIS: "ccc-materialize-policy:/project/example",
+            CCC_LAB_RUNNER: "1",
+            CCC_LAB_RUNNER_STATUS: "ready",
+        };
+        mkdirSync(join(root, "images"), { recursive: true });
+        writeFileSync(join(root, "images", "base.qcow2"), "base");
+        const created = createLab({ name: "Materialize Policy VM", sourceImage: "images/base.qcow2" }, { env, stateRoot: root });
+        expect(created.ok).toBe(true);
+
+        const labPath = join(root, "owners", ownerId(env), "labs", "materialize-policy-vm", "lab.json");
+        const metadata = JSON.parse(readFileSync(labPath, "utf8"));
+        const outsideDisk = join(root, "outside.qcow2");
+        const outsideLabDir = mkdtempSync(join(tmpdir(), "ccc-lab-outside-metadata-"));
+        roots.push(outsideLabDir);
+        writeFileSync(outsideDisk, "outside");
+        writeFileSync(labPath, `${JSON.stringify({
+            ...metadata,
+            paths: { ...metadata.paths, labDir: outsideLabDir },
+            image: { ...metadata.image, diskImage: join(outsideLabDir, "escape-link", "..", "root.qcow2") },
+        }, null, 2)}\n`);
+        const materializeCommands: Array<{ command: string; args: string[] }> = [];
+        const materialized = materializeDisk({ labId: "materialize-policy-vm" }, {
+            env,
+            stateRoot: root,
+            qemuImgPath: "/usr/bin/qemu-img",
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: (command: string, args: string[]) => {
+                materializeCommands.push({ command, args });
+                writeFileSync(args[args.length - 1], "overlay");
+                return { ok: true, command, args };
+            },
+        });
+        expect(materialized).toEqual(expect.objectContaining({ ok: true, diskImage: created.lab.image.diskImage }));
+        expect(materializeCommands).toEqual([
+            { command: "/usr/bin/qemu-img", args: ["create", "-f", "qcow2", "-F", "qcow2", "-b", join(root, "images", "base.qcow2"), created.lab.image.diskImage] },
+        ]);
+        expect(readFileSync(outsideDisk, "utf8")).toBe("outside");
+        expect(JSON.stringify(materialized)).not.toContain(outsideLabDir);
+
+        const snapshotCommands: Array<{ command: string; args: string[] }> = [];
+        expect(snapshotLab("create", { labId: "materialize-policy-vm", snapshotName: "unsafe" }, {
+            env,
+            stateRoot: root,
+            qemuImgPath: "/usr/bin/qemu-img",
+            commandRunner: (command: string, args: string[]) => {
+                snapshotCommands.push({ command, args });
+                return { ok: true, command, args };
+            },
+        })).toEqual(expect.objectContaining({ ok: true }));
+        expect(snapshotCommands).toEqual([
+            { command: "/usr/bin/qemu-img", args: ["snapshot", "-c", "unsafe", created.lab.image.diskImage] },
+        ]);
+
+        writeFileSync(labPath, `${JSON.stringify({ ...metadata, runtimeState: "running", runtime: { pid: 1 } }, null, 2)}\n`);
+        expect(materializeDisk({ labId: "materialize-policy-vm" }, { env, stateRoot: root })).toEqual({
+            ok: false,
+            error: "lab-running",
+            labId: "materialize-policy-vm",
+        });
+    });
+
+    it("rejects disk symlink escapes before materialize, start, or snapshot", () => {
+        const root = tempRoot();
+        const env = {
+            CCC_DEVICE_LAB_OWNER_BASIS: "ccc-materialize-symlink:/project/example",
+            CCC_LAB_RUNNER: "1",
+            CCC_LAB_RUNNER_STATUS: "ready",
+        };
+        mkdirSync(join(root, "images"), { recursive: true });
+        writeFileSync(join(root, "images", "base.qcow2"), "base");
+        const created = createLab({ name: "Materialize Symlink VM", sourceImage: "images/base.qcow2" }, { env, stateRoot: root });
+        expect(created.ok).toBe(true);
+        const outsideDir = mkdtempSync(join(tmpdir(), "ccc-lab-outside-disks-"));
+        roots.push(outsideDir);
+        rmSync(dirname(created.lab.image.diskImage), { recursive: true, force: true });
+        symlinkSync(outsideDir, dirname(created.lab.image.diskImage));
+
+        const expectedAncestor = {
+            ok: false,
+            error: "disk-image-symlink-ancestor-rejected",
+            diskImage: created.lab.image.diskImage,
+            ancestorPath: dirname(created.lab.image.diskImage),
+        };
+        expect(materializeDisk({ labId: "materialize-symlink-vm" }, {
+            env,
+            stateRoot: root,
+            qemuImgPath: "/usr/bin/qemu-img",
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+        })).toEqual(expectedAncestor);
+        expect(startLab({ labId: "materialize-symlink-vm" }, {
+            env,
+            stateRoot: root,
+            qemuImgPath: "/usr/bin/qemu-img",
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: () => ({ ok: true, pid: 1234 }),
+        })).toEqual(expectedAncestor);
+
+        rmSync(dirname(created.lab.image.diskImage), { force: true });
+        mkdirSync(dirname(created.lab.image.diskImage), { recursive: true });
+        symlinkSync(join(outsideDir, "root.qcow2"), created.lab.image.diskImage);
+        const expectedFinal = {
+            ok: false,
+            error: "disk-image-symlink-rejected",
+            diskImage: created.lab.image.diskImage,
+        };
+        expect(startLab({ labId: "materialize-symlink-vm" }, {
+            env,
+            stateRoot: root,
+            qemuImgPath: "/usr/bin/qemu-img",
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: () => ({ ok: true, pid: 1234 }),
+        })).toEqual(expectedFinal);
+        expect(snapshotLab("create", { labId: "materialize-symlink-vm", snapshotName: "unsafe" }, {
+            env,
+            stateRoot: root,
+            qemuImgPath: "/usr/bin/qemu-img",
+        })).toEqual({
+            ok: false,
+            error: "qemu-img-snapshot-failed",
+            result: expectedFinal,
+        });
     });
 
     it("sanitizes provider runner failure details before returning start errors", () => {

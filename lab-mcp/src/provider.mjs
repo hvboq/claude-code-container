@@ -57,6 +57,17 @@ function ownerLabDir(ctx, labId) {
     return join(ctx.ownerRoot, "labs", labId);
 }
 
+function ownerLabPaths(ctx, labId) {
+    const labDir = ownerLabDir(ctx, labId);
+    return {
+        labDir,
+        workspaceDir: join(labDir, "workspace"),
+        snapshotsDir: join(labDir, "snapshots"),
+        artifactsDir: join(labDir, "artifacts"),
+        exportsDir: join(ctx.ownerRoot, "exports", labId),
+    };
+}
+
 function metadataPath(ctx, labId) {
     return join(ownerLabDir(ctx, labId), "lab.json");
 }
@@ -87,7 +98,20 @@ function readLab(ctx, labId) {
     if (!validId(labId)) return { ok: false, error: "invalid-lab-id" };
     const file = metadataPath(ctx, labId);
     if (!existsSync(file)) return { ok: false, error: "lab-not-found", labId };
-    return { ok: true, lab: readJson(file) };
+    const lab = readJson(file);
+    const paths = ownerLabPaths(ctx, labId);
+    const diskImage = join(paths.labDir, "disks", "root.qcow2");
+    const disk = lab.image?.disk ? { ...lab.image.disk, path: diskImage } : lab.image?.disk;
+    return {
+        ok: true,
+        lab: {
+            ...lab,
+            id: labId,
+            ownerId: ctx.owner,
+            paths,
+            image: { ...(lab.image || {}), diskImage, disk },
+        },
+    };
 }
 
 function readImage(ctx, imageId) {
@@ -135,7 +159,7 @@ function ownerScopedSourceAllowed(ctx, candidate) {
     return !inside(ownersRoot, candidate) || inside(ctx.ownerRoot, candidate);
 }
 
-function rejectSymlinkAncestors(root, candidate, label) {
+function rejectSymlinkAncestors(root, candidate, label, options = {}) {
     const rootAbs = resolve(root);
     const candidateAbs = resolve(candidate);
     const rel = relative(rootAbs, candidateAbs);
@@ -148,6 +172,7 @@ function rejectSymlinkAncestors(root, candidate, label) {
         try {
             stat = lstatSync(current);
         } catch (error) {
+            if (options.allowMissing === true && error?.code === "ENOENT") return { ok: true };
             if (["ENOENT", "ENOTDIR"].includes(error?.code)) return { ok: false, error: `${label}-not-found`, sourcePath: candidateAbs };
             throw error;
         }
@@ -315,7 +340,8 @@ export function listLabs(options = {}) {
         .filter((entry) => entry.isDirectory())
         .map((entry) => {
             try {
-                return readJson(join(labsRoot, entry.name, "lab.json"));
+                const loaded = readLab(ctx, entry.name);
+                return loaded.ok ? loaded.lab : null;
             } catch {
                 return null;
             }
@@ -386,6 +412,51 @@ function resolveBaseImage(ctx, imageId) {
     return { ok: true, image: { ...loaded.image, path: source.path, format: source.format, sizeBytes: source.stat.size } };
 }
 
+function validateLabSourceImage(ctx, lab) {
+    const sourcePath = lab.image?.sourceImage;
+    const format = lab.image?.format || inferImageFormat({}, sourcePath || "");
+    return validateImageSource(ctx, sourcePath, { format }, "source-image");
+}
+
+function validateLabDiskPath(lab) {
+    const diskPath = resolve(lab.image?.diskImage || "");
+    if (!diskPath || !inside(lab.paths.labDir, diskPath)) return { ok: false, error: "disk-image-outside-lab", diskImage: diskPath };
+    const ancestors = rejectSymlinkAncestors(lab.paths.labDir, diskPath, "disk-image", { allowMissing: true });
+    if (!ancestors.ok) return { ok: false, error: ancestors.error, diskImage: diskPath, ancestorPath: ancestors.ancestorPath };
+    try {
+        const stat = lstatSync(diskPath);
+        if (stat.isSymbolicLink()) return { ok: false, error: "disk-image-symlink-rejected", diskImage: diskPath };
+        if (!stat.isFile()) return { ok: false, error: "disk-image-not-file", diskImage: diskPath };
+    } catch (error) {
+        if (error?.code !== "ENOENT") return { ok: false, error: "disk-image-stat-failed", diskImage: diskPath, message: error.message };
+    }
+    return { ok: true, diskPath };
+}
+
+function qemuImgCreateOverlay(lab, source, options = {}, dryRun = false) {
+    const disk = validateLabDiskPath(lab);
+    if (!disk.ok) return disk;
+    const status = labProviderStatus(options);
+    const args = [
+        "create",
+        "-f", "qcow2",
+        "-F", source.format,
+        "-b", source.path,
+        disk.diskPath,
+    ];
+    if (dryRun) return { ok: true, dryRun: true, command: status.qemuImg || "qemu-img", args, providerStatus: status };
+    if (!status.available) return { ok: false, error: "lab-provider-unsupported", providerStatus: status };
+    if (!status.qemuImg) return { ok: false, error: "qemu-img-unavailable", providerStatus: status };
+    mkdirSync(dirname(disk.diskPath), { recursive: true });
+    const runner = options.commandRunner || ((command, commandArgs, runOptions) => {
+        const result = spawnSync(command, commandArgs, { cwd: runOptions.cwd, env: runOptions.env, encoding: "utf8" });
+        return { ok: result.status === 0, status: result.status, stdout: result.stdout, stderr: result.stderr, command, args: commandArgs };
+    });
+    const result = runner(status.qemuImg, args, { cwd: lab.paths.labDir, env: options.env || process.env });
+    if (!result?.ok) return { ok: false, error: "qemu-img-create-failed", result: publicExecution(result) };
+    return { ok: true, command: status.qemuImg, args, result: publicExecution(result) };
+}
+
 export function createLab(args = {}, options = {}) {
     const ctx = context(options);
     const name = String(args.name || "").trim();
@@ -436,7 +507,48 @@ export function createLab(args = {}, options = {}) {
     return { ok: true, ownerId: ctx.owner, lab: publicLab(lab) };
 }
 
-export function buildQemuArgs(lab) {
+export function materializeDisk(args = {}, options = {}) {
+    const ctx = context(options);
+    const loaded = readLab(ctx, String(args.labId || ""));
+    if (!loaded.ok) return loaded;
+    const lab = loaded.lab;
+    if (lab.runtimeState === "running") return { ok: false, error: "lab-running", labId: lab.id };
+    const source = validateLabSourceImage(ctx, lab);
+    if (!source.ok) return source;
+    const diskPathResult = validateLabDiskPath(lab);
+    if (!diskPathResult.ok) return diskPathResult;
+    const diskPath = diskPathResult.diskPath;
+    const exists = existsSync(diskPath);
+    if (exists && args.force !== true) {
+        return { ok: true, ownerId: ctx.owner, lab: publicLab(lab), materialized: false, reused: true, diskImage: diskPath };
+    }
+    if (args.dryRun === true) {
+        const planned = qemuImgCreateOverlay(lab, source, options, true);
+        return planned.ok
+            ? { ok: true, ownerId: ctx.owner, dryRun: true, lab: publicLab(lab), materialized: false, diskImage: diskPath, plan: publicExecution(planned) }
+            : planned;
+    }
+    const created = qemuImgCreateOverlay(lab, source, options, false);
+    if (!created.ok) return created;
+    const timestamp = nowIso(options);
+    const diskMetadata = {
+        kind: "qcow2-overlay",
+        path: diskPath,
+        backingPath: source.path,
+        backingFormat: source.format,
+        materializedAt: timestamp,
+        forced: args.force === true,
+    };
+    const next = {
+        ...lab,
+        updatedAt: timestamp,
+        image: { ...lab.image, diskImage: diskPath, disk: diskMetadata },
+    };
+    writeLab(ctx, next);
+    return { ok: true, ownerId: ctx.owner, lab: publicLab(next), materialized: true, diskImage: diskPath, disk: diskMetadata, result: created.result };
+}
+
+export function buildQemuArgs(lab, options = {}) {
     const args = [
         "-machine", "q35,accel=kvm:tcg",
         "-m", String(lab.resources.memoryMb),
@@ -446,7 +558,14 @@ export function buildQemuArgs(lab) {
         "-monitor", `unix:${join(lab.paths.labDir, "qemu-monitor.sock")},server,nowait`,
         "-pidfile", join(lab.paths.labDir, "qemu.pid"),
     ];
-    const disk = existsSync(lab.image.diskImage) ? lab.image.diskImage : lab.image.sourceImage;
+    const materializedDisk = lab.image?.disk?.path || null;
+    const disk = options.preferDiskImage && materializedDisk
+        ? materializedDisk
+        : materializedDisk && existsSync(materializedDisk)
+            ? materializedDisk
+            : existsSync(lab.image.diskImage)
+                ? lab.image.diskImage
+                : lab.image.sourceImage;
     if (disk) args.push("-drive", `file=${disk},if=virtio,format=qcow2`);
     return args;
 }
@@ -645,22 +764,50 @@ export function startLab(args = {}, options = {}) {
     const loaded = readLab(ctx, String(args.labId || ""));
     if (!loaded.ok) return loaded;
     const status = labProviderStatus(options);
-    const qemuArgs = buildQemuArgs(loaded.lab);
-    if (args.dryRun === true) return { ok: true, ownerId: ctx.owner, dryRun: true, lab: publicLab(loaded.lab), command: status.qemu || "qemu-system-x86_64", args: publicQemuArgs(qemuArgs), providerStatus: status };
+    const disk = validateLabDiskPath(loaded.lab);
+    if (!disk.ok) return disk;
+    if (args.dryRun === true) {
+        const needsMaterialize = Boolean(loaded.lab.image?.sourceImage) && !existsSync(disk.diskPath);
+        const materialized = needsMaterialize
+            ? materializeDisk({ labId: loaded.lab.id, dryRun: true }, options)
+            : { ok: true, materialized: false, reused: existsSync(disk.diskPath), lab: loaded.lab };
+        if (!materialized.ok) return { ok: false, error: "lab-disk-materialize-failed", materialized };
+        const planLab = needsMaterialize
+            ? {
+                ...loaded.lab,
+                image: {
+                    ...loaded.lab.image,
+                    diskImage: disk.diskPath,
+                    disk: { kind: "qcow2-overlay", path: disk.diskPath, backingPath: loaded.lab.image.sourceImage, backingFormat: loaded.lab.image.format || "qcow2", planned: true },
+                },
+            }
+            : loaded.lab;
+        const qemuArgs = buildQemuArgs(planLab, { preferDiskImage: needsMaterialize });
+        return { ok: true, ownerId: ctx.owner, dryRun: true, lab: publicLab(planLab), command: status.qemu || "qemu-system-x86_64", args: publicQemuArgs(qemuArgs), providerStatus: status, materialized };
+    }
     if (!status.available) return { ok: false, error: "lab-provider-unsupported", providerStatus: status };
     if (loaded.lab.runtimeState === "running") return { ok: true, ownerId: ctx.owner, lab: publicLab(loaded.lab), reused: true };
+    const shouldMaterialize = Boolean(loaded.lab.image?.sourceImage);
+    const materialized = !shouldMaterialize
+        ? { ok: true, materialized: false, skipped: true, reason: "source-image-not-configured", lab: loaded.lab }
+        : existsSync(disk.diskPath)
+        ? { ok: true, materialized: false, reused: true, lab: loaded.lab }
+        : materializeDisk({ labId: loaded.lab.id }, options);
+    if (!materialized.ok) return { ok: false, error: "lab-disk-materialize-failed", materialized };
+    const startLabState = materialized.lab || loaded.lab;
+    const startArgs = buildQemuArgs(startLabState, { preferDiskImage: materialized.materialized === true });
     const runner = options.commandRunner || defaultCommandRunner;
-    const started = runner(status.qemu, qemuArgs, { cwd: loaded.lab.paths.labDir, env: ctx.env });
+    const started = runner(status.qemu, startArgs, { cwd: startLabState.paths.labDir, env: ctx.env });
     if (!started?.ok) return { ok: false, error: "lab-start-failed", result: publicExecution(started) };
     const timestamp = nowIso(options);
     const lab = {
-        ...loaded.lab,
+        ...startLabState,
         runtimeState: "running",
         updatedAt: timestamp,
-        runtime: { pid: started.pid || null, command: status.qemu, args: qemuArgs, startedAt: timestamp },
+        runtime: { pid: started.pid || null, command: status.qemu, args: startArgs, startedAt: timestamp },
     };
     writeLab(ctx, lab);
-    return { ok: true, ownerId: ctx.owner, lab: publicLab(lab), started: publicExecution(started) };
+    return { ok: true, ownerId: ctx.owner, lab: publicLab(lab), materialized, started: publicExecution(started) };
 }
 
 export function rebootLab(args = {}, options = {}) {
@@ -791,7 +938,9 @@ export function deleteLab(args = {}, options = {}) {
 }
 
 function qemuImgSnapshot(action, lab, snapshotName, options) {
-    if (!existsSync(lab.image.diskImage)) return { ok: true, diskSnapshot: false, reason: "disk-image-not-found" };
+    const disk = validateLabDiskPath(lab);
+    if (!disk.ok) return disk;
+    if (!existsSync(disk.diskPath)) return { ok: true, diskSnapshot: false, reason: "disk-image-not-found" };
     const status = labProviderStatus(options);
     if (!status.qemuImg) return { ok: true, diskSnapshot: false, reason: "qemu-img-unavailable" };
     const runner = options.commandRunner || ((command, args, runOptions) => {
@@ -799,7 +948,7 @@ function qemuImgSnapshot(action, lab, snapshotName, options) {
         return { ok: result.status === 0, status: result.status, stdout: result.stdout, stderr: result.stderr, command, args };
     });
     const flag = action === "create" ? "-c" : action === "restore" ? "-a" : "-d";
-    return runner(status.qemuImg, ["snapshot", flag, snapshotName, lab.image.diskImage], { cwd: lab.paths.labDir, env: options.env || process.env });
+    return runner(status.qemuImg, ["snapshot", flag, snapshotName, disk.diskPath], { cwd: lab.paths.labDir, env: options.env || process.env });
 }
 
 export function snapshotLab(action, args = {}, options = {}) {
@@ -917,6 +1066,7 @@ export function handleLabTool(name, args = {}, options = {}) {
     if (name === "lab_image_list") return listImages(options);
     if (name === "lab_image_import") return importImage(args, options);
     if (name === "lab_create") return createLab(args, options);
+    if (name === "lab_disk_materialize") return materializeDisk(args, options);
     if (name === "lab_start") return startLab(args, options);
     if (name === "lab_reboot") return rebootLab(args, options);
     if (name === "lab_stop") return stopLab(args, options);
