@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
     createLab,
     exportArtifacts,
+    guestPull,
+    guestPush,
     importImage,
     labProviderStatus,
     listImages,
@@ -1123,6 +1125,270 @@ describe("lab-mcp container-QEMU provider", () => {
                 bytes: 6,
             }),
         ]);
+    });
+
+    it("plans and invokes bounded guest push and pull through an injected runner", () => {
+        const root = tempRoot();
+        const workspace = mkdtempSync(join(tmpdir(), "ccc-lab-guest-workspace-"));
+        roots.push(workspace);
+        mkdirSync(join(workspace, "src"), { recursive: true });
+        writeFileSync(join(workspace, "README.md"), "hello");
+        writeFileSync(join(workspace, "src", "app.js"), "console.log('guest');");
+        const env = {
+            CCC_DEVICE_LAB_OWNER_BASIS: "ccc-guest-transport:/project/example",
+            CCC_LAB_RUNNER: "1",
+            CCC_LAB_RUNNER_STATUS: "ready",
+        };
+        const created = createLab({ name: "Guest Transport VM" }, { env, stateRoot: root });
+        expect(created.ok).toBe(true);
+        const started = startLab({ labId: "guest-transport-vm" }, {
+            env,
+            stateRoot: root,
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: () => ({ ok: true, pid: 5150 }),
+        });
+        expect(started.ok).toBe(true);
+
+        const dryPush = guestPush({ labId: "guest-transport-vm", sourcePath: workspace, guestPath: "/workspace/app", dryRun: true }, {
+            env,
+            stateRoot: root,
+            allowedWorkspaceRoots: [workspace],
+        });
+        expect(dryPush).toEqual(expect.objectContaining({
+            ok: true,
+            dryRun: true,
+            transport: expect.objectContaining({
+                action: "push",
+                guestPath: "/workspace/app",
+                files: 2,
+                bytes: 26,
+            }),
+        }));
+
+        const unavailable = guestPush({ labId: "guest-transport-vm", sourcePath: workspace, guestPath: "/workspace/app" }, {
+            env,
+            stateRoot: root,
+            allowedWorkspaceRoots: [workspace],
+        });
+        expect(unavailable).toEqual(expect.objectContaining({
+            ok: false,
+            error: "guest-transport-unavailable",
+        }));
+        expect(existsSync(join(created.lab.paths.workspaceDir, "README.md"))).toBe(false);
+
+        const calls: unknown[] = [];
+        const pushed = guestPush({ labId: "guest-transport-vm", sourcePath: workspace, guestPath: "/workspace/app" }, {
+            env,
+            stateRoot: root,
+            allowedWorkspaceRoots: [workspace],
+            guestTransportRunner: (transport: unknown) => {
+                calls.push(transport);
+                return { ok: true, command: "ssh", args: ["secret"], socketPath: "/tmp/socket", copied: true, message: "ssh token secret /tmp/socket" };
+            },
+            now: "2026-06-16T06:00:00.000Z",
+        });
+        expect(pushed).toEqual(expect.objectContaining({
+            ok: true,
+            result: expect.objectContaining({ ok: true, copied: true, message: "<provider-internal>" }),
+            transport: expect.objectContaining({ guestPath: "/workspace/app", files: 2, bytes: 26 }),
+        }));
+        expect(readFileSync(join(created.lab.paths.workspaceDir, "README.md"), "utf8")).toBe("hello");
+        expect(JSON.stringify(pushed)).not.toContain("secret");
+        expect(JSON.stringify(pushed)).not.toContain("token");
+        expect(JSON.stringify(pushed)).not.toContain("ssh");
+        expect(JSON.stringify(pushed)).not.toContain("socket");
+        expect(calls).toEqual([
+            expect.objectContaining({
+                action: "push",
+                stagedPath: created.lab.paths.workspaceDir,
+                guestPath: "/workspace/app",
+                files: 2,
+                bytes: 26,
+            }),
+        ]);
+        expect(pushed.lab.fileOperations).toEqual([
+            expect.objectContaining({
+                type: "guest_push",
+                guestPath: "/workspace/app",
+                files: 2,
+                bytes: 26,
+            }),
+        ]);
+
+        const pulled = guestPull({ labId: "guest-transport-vm", guestPath: "/artifacts/run-1", destinationPath: "guest-run" }, {
+            env,
+            stateRoot: root,
+            guestTransportRunner: (transport: { destinationPath: string }) => {
+                mkdirSync(join(transport.destinationPath, "logs"), { recursive: true });
+                writeFileSync(join(transport.destinationPath, "logs", "out.txt"), "ok");
+                return { ok: true, command: "scp", args: ["hidden"], pulled: true };
+            },
+            now: "2026-06-16T06:01:00.000Z",
+        });
+        expect(pulled).toEqual(expect.objectContaining({
+            ok: true,
+            result: { ok: true, pulled: true },
+            transport: expect.objectContaining({ guestPath: "/artifacts/run-1", files: 1, bytes: 2 }),
+        }));
+        expect(readFileSync(join(created.lab.paths.artifactsDir, "guest-run", "logs", "out.txt"), "utf8")).toBe("ok");
+        expect(JSON.stringify(pulled)).not.toContain("hidden");
+        expect(pulled.lab.fileOperations).toEqual(expect.arrayContaining([
+            expect.objectContaining({
+                type: "guest_pull",
+                guestPath: "/artifacts/run-1",
+                destinationPath: join(created.lab.paths.artifactsDir, "guest-run"),
+                files: 1,
+                bytes: 2,
+            }),
+        ]));
+    });
+
+    it("rejects unsafe guest transport paths and stopped labs", () => {
+        const root = tempRoot();
+        const workspace = mkdtempSync(join(tmpdir(), "ccc-lab-guest-policy-workspace-"));
+        roots.push(workspace);
+        writeFileSync(join(workspace, "README.md"), "hello");
+        const env = {
+            CCC_DEVICE_LAB_OWNER_BASIS: "ccc-guest-policy:/project/example",
+            CCC_LAB_RUNNER: "1",
+            CCC_LAB_RUNNER_STATUS: "ready",
+        };
+        createLab({ name: "Guest Policy VM" }, { env, stateRoot: root });
+        expect(guestPush({ labId: "guest-policy-vm", sourcePath: workspace, guestPath: "/workspace" }, {
+            env,
+            stateRoot: root,
+            allowedWorkspaceRoots: [workspace],
+        })).toEqual(expect.objectContaining({ ok: false, error: "lab-not-running" }));
+
+        const started = startLab({ labId: "guest-policy-vm" }, {
+            env,
+            stateRoot: root,
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: () => ({ ok: true, pid: 6161 }),
+        });
+        expect(started.ok).toBe(true);
+        expect(guestPush({ labId: "guest-policy-vm", sourcePath: workspace, guestPath: "/etc/passwd" }, {
+            env,
+            stateRoot: root,
+            allowedWorkspaceRoots: [workspace],
+            guestTransportRunner: () => ({ ok: true }),
+        })).toEqual(expect.objectContaining({
+            ok: false,
+            error: "guest-path-outside-allowed-roots",
+            guestPath: "/etc/passwd",
+        }));
+        expect(guestPush({ labId: "guest-policy-vm", sourcePath: workspace, guestPath: "/workspace/../escape" }, {
+            env,
+            stateRoot: root,
+            allowedWorkspaceRoots: [workspace],
+            guestTransportRunner: () => ({ ok: true }),
+        })).toEqual(expect.objectContaining({ ok: false, error: "guest-path-path-traversal-rejected" }));
+        expect(guestPull({ labId: "guest-policy-vm", guestPath: "/artifacts/run", destinationPath: "/tmp/export" }, {
+            env,
+            stateRoot: root,
+            guestTransportRunner: () => ({ ok: true }),
+        })).toEqual(expect.objectContaining({
+            ok: false,
+            error: "guest-pull-destination-outside-artifacts",
+            destinationPath: "/tmp/export",
+        }));
+
+        const failedPush = guestPush({ labId: "guest-policy-vm", sourcePath: workspace, guestPath: "/workspace/fail" }, {
+            env,
+            stateRoot: root,
+            allowedWorkspaceRoots: [workspace],
+            guestTransportRunner: () => ({ ok: false, message: "failed(path=/tmp/ccc.sock)" }),
+            now: "2026-06-16T07:00:00.000Z",
+        });
+        expect(failedPush).toEqual(expect.objectContaining({
+            ok: false,
+            error: "guest-push-failed",
+            cleanedStagedPath: true,
+            result: { ok: false, message: "<provider-internal>" },
+        }));
+        expect(existsSync(started.lab.paths.workspaceDir)).toBe(false);
+        expect(failedPush.lab.fileOperations).toEqual(expect.arrayContaining([
+            expect.objectContaining({
+                type: "guest_push_failed",
+                guestPath: "/workspace/fail",
+                error: "guest-push-failed",
+            }),
+        ]));
+
+        const partialDestination = join(started.lab.paths.artifactsDir, "partial");
+        const failedPull = guestPull({ labId: "guest-policy-vm", guestPath: "/artifacts/run", destinationPath: "partial" }, {
+            env,
+            stateRoot: root,
+            guestTransportRunner: (transport: { destinationPath: string }) => {
+                writeFileSync(join(transport.destinationPath, "partial.txt"), "partial");
+                return { ok: false, message: "scp failed /tmp/partial.sock" };
+            },
+            now: "2026-06-16T07:01:00.000Z",
+        });
+        expect(failedPull).toEqual(expect.objectContaining({
+            ok: false,
+            error: "guest-pull-failed",
+            cleanedDestination: true,
+            result: { ok: false, message: "<provider-internal>" },
+        }));
+        expect(existsSync(partialDestination)).toBe(false);
+        expect(failedPull.lab.fileOperations).toEqual(expect.arrayContaining([
+            expect.objectContaining({
+                type: "guest_pull_failed",
+                guestPath: "/artifacts/run",
+                destinationPath: partialDestination,
+                error: "guest-pull-failed",
+            }),
+        ]));
+
+        const outside = mkdtempSync(join(tmpdir(), "ccc-lab-guest-pull-outside-"));
+        roots.push(outside);
+        mkdirSync(join(started.lab.paths.artifactsDir), { recursive: true });
+        symlinkSync(outside, join(started.lab.paths.artifactsDir, "link"));
+        expect(guestPull({ labId: "guest-policy-vm", guestPath: "/artifacts/run", destinationPath: "link/out" }, {
+            env,
+            stateRoot: root,
+            guestTransportRunner: (transport: { destinationPath: string }) => {
+                mkdirSync(transport.destinationPath, { recursive: true });
+                writeFileSync(join(transport.destinationPath, "out.txt"), "outside");
+                return { ok: true };
+            },
+        })).toEqual(expect.objectContaining({
+            ok: false,
+            error: "guest-pull-destination-symlink-ancestor-rejected",
+            ancestorPath: join(started.lab.paths.artifactsDir, "link"),
+        }));
+        expect(existsSync(join(outside, "out", "out.txt"))).toBe(false);
+
+        const secretDestination = join(started.lab.paths.artifactsDir, "secret-pull");
+        const secret = guestPull({ labId: "guest-policy-vm", guestPath: "/artifacts/run", destinationPath: "secret-pull" }, {
+            env,
+            stateRoot: root,
+            guestTransportRunner: (transport: { destinationPath: string }) => {
+                writeFileSync(join(transport.destinationPath, ".env"), "TOKEN=secret");
+                return { ok: true };
+            },
+        });
+        expect(secret).toEqual(expect.objectContaining({
+            ok: false,
+            error: "copy-source-secret-looking-file",
+            path: ".env",
+            lab: expect.objectContaining({
+                fileOperations: expect.arrayContaining([
+                    expect.objectContaining({
+                        type: "guest_pull_failed",
+                        guestPath: "/artifacts/run",
+                        destinationPath: secretDestination,
+                        error: "copy-source-secret-looking-file",
+                    }),
+                ]),
+            }),
+            cleanedDestination: true,
+            destinationPath: secretDestination,
+        }));
+        expect(existsSync(secretDestination)).toBe(false);
     });
 
     it("rejects workspace source paths outside allowed roots before copying", () => {

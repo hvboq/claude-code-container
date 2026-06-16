@@ -58,6 +58,8 @@ describe("lab-mcp foundation", () => {
             "lab_snapshot_delete",
             "lab_sync_workspace",
             "lab_export_artifacts",
+            "lab_guest_push",
+            "lab_guest_pull",
         ]));
     });
 
@@ -93,6 +95,14 @@ describe("lab-mcp foundation", () => {
         expect(materializePayload).toEqual(expect.objectContaining({
             ok: false,
             error: "source-image-not-found",
+        }));
+
+        const guestPush = await client.callTool({ name: "lab_guest_push", arguments: { labId: "mcp-lab", guestPath: "/workspace" } });
+        expect(guestPush.isError).toBe(true);
+        const guestPushPayload = JSON.parse(((guestPush.content as Array<{ text?: string }>)[0].text ?? "{}"));
+        expect(guestPushPayload).toEqual(expect.objectContaining({
+            ok: false,
+            error: "lab-not-running",
         }));
 
         const targets = await client.callTool({ name: "lab_list_targets", arguments: {} });

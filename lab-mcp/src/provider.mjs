@@ -13,6 +13,7 @@ const DEFAULT_FILE_POLICY = {
 };
 const SECRET_FILE_RE = /^(?:\.env(?:\..*)?|\.npmrc|\.pypirc|\.netrc|id_rsa|id_dsa|id_ecdsa|id_ed25519|.*\.(?:pem|key|p12|pfx))$/i;
 const SUPPORTED_IMAGE_FORMATS = new Set(["qcow2", "raw"]);
+const DEFAULT_GUEST_ROOTS = ["/workspace", "/artifacts", "/tmp/ccc-lab"];
 
 function nowIso(options = {}) {
     return options.now || new Date().toISOString();
@@ -292,6 +293,26 @@ function recordFileOperation(ctx, lab, operation) {
     };
     writeLab(ctx, next);
     return next;
+}
+
+function publicGuestTransportResult(result) {
+    if (!result || typeof result !== "object") return result;
+    const stripKeys = new Set(["args", "argv", "command", "env", "socketPath", "privateKey", "token"]);
+    const sanitize = (value) => {
+        if (Array.isArray(value)) return value.map((entry) => sanitize(entry));
+        if (value && typeof value === "object") {
+            return Object.fromEntries(Object.entries(value)
+                .filter(([key]) => !stripKeys.has(key))
+                .map(([key, entry]) => [key, sanitize(entry)]));
+        }
+        if (typeof value === "string") {
+            if (/\b(?:ssh|scp|rsync)\b/i.test(value) || /\b(?:token|secret|private|socket)\b/i.test(value) || /\/[^\s"'<>]+/.test(value)) {
+                return "<provider-internal>";
+            }
+        }
+        return value;
+    };
+    return sanitize(result);
 }
 
 function defaultProcessExists(pid) {
@@ -1035,6 +1056,55 @@ function resolveExportDestination(ctx, lab, destinationPath) {
     return { ok: true, destinationPath: candidate };
 }
 
+function normalizeGuestRoots(options = {}) {
+    const roots = Array.isArray(options.allowedGuestRoots) && options.allowedGuestRoots.length > 0
+        ? options.allowedGuestRoots
+        : DEFAULT_GUEST_ROOTS;
+    return roots
+        .filter((root) => typeof root === "string" && root.startsWith("/") && !root.includes("\u0000"))
+        .map((root) => root.replace(/\/+$/g, "") || "/");
+}
+
+function validateGuestPath(value, label, options = {}) {
+    if (typeof value !== "string" || value.length === 0) return { ok: false, error: `missing-${label}` };
+    if (/[\u0000-\u001f]/.test(value)) return { ok: false, error: `invalid-${label}` };
+    if (!value.startsWith("/")) return { ok: false, error: `${label}-must-be-absolute` };
+    const parts = value.split("/").filter(Boolean);
+    if (parts.some((part) => part === "." || part === "..")) return { ok: false, error: `${label}-path-traversal-rejected` };
+    const normalized = `/${parts.join("/")}`;
+    const allowedRoots = normalizeGuestRoots(options);
+    if (!pathInsideAny(allowedRoots, normalized)) {
+        return { ok: false, error: `${label}-outside-allowed-roots`, guestPath: normalized, allowedGuestRoots: allowedRoots };
+    }
+    return { ok: true, guestPath: normalized, allowedGuestRoots: allowedRoots };
+}
+
+function resolveGuestPullDestination(lab, destinationPath) {
+    const artifactsDir = resolve(lab.paths.artifactsDir);
+    const defaultName = nowIso().replace(/[^0-9A-Za-z._-]+/g, "-");
+    const raw = destinationPath || join(artifactsDir, `guest-pull-${defaultName}`);
+    const parsed = boundedUserPath(raw, "destination-path");
+    if (!parsed.ok) return parsed;
+    const candidate = resolve(isAbsolute(parsed.path) ? parsed.path : join(artifactsDir, parsed.path));
+    if (!inside(artifactsDir, candidate)) {
+        return { ok: false, error: "guest-pull-destination-outside-artifacts", destinationPath: candidate, allowedRoots: [artifactsDir] };
+    }
+    const ancestors = rejectSymlinkAncestors(artifactsDir, candidate, "guest-pull-destination", { allowMissing: true });
+    if (!ancestors.ok) return { ok: false, error: ancestors.error, destinationPath: candidate, ancestorPath: ancestors.ancestorPath };
+    try {
+        const stat = lstatSync(candidate);
+        if (stat.isSymbolicLink()) return { ok: false, error: "guest-pull-destination-symlink-rejected", destinationPath: candidate };
+    } catch (error) {
+        if (error?.code !== "ENOENT") return { ok: false, error: "guest-pull-destination-stat-failed", destinationPath: candidate, message: error.message };
+    }
+    return { ok: true, destinationPath: candidate };
+}
+
+function requireRunningLab(lab) {
+    if (lab.runtimeState !== "running") return { ok: false, error: "lab-not-running", labId: lab.id };
+    return { ok: true };
+}
+
 export function exportArtifacts(args = {}, options = {}) {
     const ctx = context(options);
     const loaded = readLab(ctx, String(args.labId || ""));
@@ -1060,6 +1130,153 @@ export function exportArtifacts(args = {}, options = {}) {
     return { ok: true, ownerId: ctx.owner, lab: publicLab(lab), result: copied, policy };
 }
 
+export function guestPush(args = {}, options = {}) {
+    const ctx = context(options);
+    const loaded = readLab(ctx, String(args.labId || ""));
+    if (!loaded.ok) return loaded;
+    const running = requireRunningLab(loaded.lab);
+    if (!running.ok) return running;
+    const guest = validateGuestPath(args.guestPath || "/workspace", "guest-path", options);
+    if (!guest.ok) return guest;
+    const sourceInput = boundedUserPath(args.sourcePath || options.workspaceRoot || process.cwd(), "source-path");
+    if (!sourceInput.ok) return sourceInput;
+    const sourcePath = resolve(sourceInput.path);
+    const allowedRoots = (options.allowedWorkspaceRoots || [options.workspaceRoot || process.cwd()]).map((root) => resolve(root));
+    if (!pathInsideAny(allowedRoots, sourcePath)) {
+        return { ok: false, error: "workspace-source-outside-allowed-roots", sourcePath, allowedRoots };
+    }
+    const policy = normalizePolicy(args);
+    const plan = collectCopyPlan(sourcePath, policy);
+    if (!plan.ok) return plan;
+    const workspaceDir = resolve(loaded.lab.paths.workspaceDir || join(loaded.lab.paths.labDir, "workspace"));
+    if (!inside(loaded.lab.paths.labDir, workspaceDir)) return { ok: false, error: "workspace-destination-outside-lab" };
+    const transport = {
+        action: "push",
+        labId: loaded.lab.id,
+        sourcePath,
+        stagedPath: workspaceDir,
+        guestPath: guest.guestPath,
+        files: plan.files.length,
+        bytes: plan.totalBytes,
+        replace: args.replace !== false,
+        allowedGuestRoots: guest.allowedGuestRoots,
+    };
+    if (args.dryRun === true) {
+        return { ok: true, ownerId: ctx.owner, dryRun: true, lab: publicLab(loaded.lab), transport, policy };
+    }
+    const runner = options.guestTransportRunner;
+    if (typeof runner !== "function") {
+        return { ok: false, error: "guest-transport-unavailable", reason: "no-bounded-guest-transport-runner-configured", transport, policy };
+    }
+    const copied = copyPlanTo(plan, workspaceDir, args.replace !== false);
+    if (!copied.ok) return copied;
+    const result = publicGuestTransportResult(runner({ ...transport, stagedPath: copied.destinationPath }, { lab: loaded.lab, env: ctx.env }));
+    if (!result?.ok) {
+        rmSync(copied.destinationPath, { recursive: true, force: true });
+        const failedAt = nowIso(options);
+        const lab = recordFileOperation(ctx, loaded.lab, {
+            type: "guest_push_failed",
+            sourcePath,
+            stagedPath: copied.destinationPath,
+            guestPath: guest.guestPath,
+            files: copied.files,
+            bytes: copied.bytes,
+            completedAt: failedAt,
+            error: "guest-push-failed",
+        });
+        return { ok: false, error: "guest-push-failed", lab: publicLab(lab), result, transport: { ...transport, stagedPath: copied.destinationPath }, policy, cleanedStagedPath: true };
+    }
+    const completedAt = nowIso(options);
+    const lab = recordFileOperation(ctx, loaded.lab, {
+        type: "guest_push",
+        sourcePath,
+        stagedPath: copied.destinationPath,
+        guestPath: guest.guestPath,
+        files: copied.files,
+        bytes: copied.bytes,
+        completedAt,
+    });
+    return { ok: true, ownerId: ctx.owner, lab: publicLab(lab), result, transport: { ...transport, stagedPath: copied.destinationPath }, policy };
+}
+
+export function guestPull(args = {}, options = {}) {
+    const ctx = context(options);
+    const loaded = readLab(ctx, String(args.labId || ""));
+    if (!loaded.ok) return loaded;
+    const running = requireRunningLab(loaded.lab);
+    if (!running.ok) return running;
+    const guest = validateGuestPath(args.guestPath || "/artifacts", "guest-path", options);
+    if (!guest.ok) return guest;
+    const destination = resolveGuestPullDestination(loaded.lab, args.destinationPath);
+    if (!destination.ok) return destination;
+    const policy = normalizePolicy(args);
+    const transport = {
+        action: "pull",
+        labId: loaded.lab.id,
+        guestPath: guest.guestPath,
+        destinationPath: destination.destinationPath,
+        replace: args.replace !== false,
+        allowedGuestRoots: guest.allowedGuestRoots,
+    };
+    if (args.dryRun === true) {
+        return { ok: true, ownerId: ctx.owner, dryRun: true, lab: publicLab(loaded.lab), transport, policy };
+    }
+    if (existsSync(destination.destinationPath)) {
+        if (args.replace === false) return { ok: false, error: "guest-pull-destination-exists", destinationPath: destination.destinationPath };
+    }
+    const runner = options.guestTransportRunner;
+    if (typeof runner !== "function") {
+        return { ok: false, error: "guest-transport-unavailable", reason: "no-bounded-guest-transport-runner-configured", transport, policy };
+    }
+    if (existsSync(destination.destinationPath)) {
+        rmSync(destination.destinationPath, { recursive: true, force: true });
+    }
+    mkdirSync(destination.destinationPath, { recursive: true });
+    const result = publicGuestTransportResult(runner(transport, { lab: loaded.lab, env: ctx.env }));
+    if (!result?.ok) {
+        rmSync(destination.destinationPath, { recursive: true, force: true });
+        const failedAt = nowIso(options);
+        const lab = recordFileOperation(ctx, loaded.lab, {
+            type: "guest_pull_failed",
+            guestPath: guest.guestPath,
+            destinationPath: destination.destinationPath,
+            completedAt: failedAt,
+            error: "guest-pull-failed",
+        });
+        return { ok: false, error: "guest-pull-failed", lab: publicLab(lab), result, transport, policy, cleanedDestination: true };
+    }
+    const plan = collectCopyPlan(destination.destinationPath, policy);
+    if (!plan.ok) {
+        rmSync(destination.destinationPath, { recursive: true, force: true });
+        const failedAt = nowIso(options);
+        const lab = recordFileOperation(ctx, loaded.lab, {
+            type: "guest_pull_failed",
+            guestPath: guest.guestPath,
+            destinationPath: destination.destinationPath,
+            completedAt: failedAt,
+            error: plan.error || "guest-pull-policy-failed",
+        });
+        return { ...plan, lab: publicLab(lab), destinationPath: destination.destinationPath, cleanedDestination: true };
+    }
+    const completedAt = nowIso(options);
+    const lab = recordFileOperation(ctx, loaded.lab, {
+        type: "guest_pull",
+        guestPath: guest.guestPath,
+        destinationPath: destination.destinationPath,
+        files: plan.files.length,
+        bytes: plan.totalBytes,
+        completedAt,
+    });
+    return {
+        ok: true,
+        ownerId: ctx.owner,
+        lab: publicLab(lab),
+        result,
+        transport: { ...transport, files: plan.files.length, bytes: plan.totalBytes },
+        policy,
+    };
+}
+
 export function handleLabTool(name, args = {}, options = {}) {
     if (name === "lab_status") return { ...labProviderStatus(options), labs: listLabs(options).labs };
     if (name === "lab_list") return listLabs(options);
@@ -1079,5 +1296,7 @@ export function handleLabTool(name, args = {}, options = {}) {
     if (name === "lab_snapshot_delete") return snapshotLab("delete", args, options);
     if (name === "lab_sync_workspace") return syncWorkspace(args, options);
     if (name === "lab_export_artifacts") return exportArtifacts(args, options);
+    if (name === "lab_guest_push") return guestPush(args, options);
+    if (name === "lab_guest_pull") return guestPull(args, options);
     return { ok: false, error: "unknown-lab-tool", tool: name };
 }

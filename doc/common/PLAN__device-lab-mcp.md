@@ -268,8 +268,14 @@ Lab-runner container profile status:
   full tree before copying, reject symlinks and unsupported file types, cap file
   count and byte totals, and reject common secret-looking filenames such as
   `.env`, private keys, and package-manager auth files. This is the local
-  lab-state transfer layer; in-guest transport over SSH/agent channels remains a
-  later session/provider feature.
+  lab-state transfer layer.
+- `lab_guest_push` and `lab_guest_pull` define the bounded in-guest transport
+  contract. They require a running owner-scoped lab, validate guest paths
+  against provider allowlisted prefixes, reuse the lab-state file policy for
+  staged host data, record auditable file operations, support dry-run plans, and
+  return explicit unavailable diagnostics unless a provider injects a bounded
+  guest transport runner. Richer guest-agent command execution and real SSH/agent
+  channel provisioning remain provider-specific follow-up work.
 
 Provider direction should stay simple: from the agent's perspective there is
 one lab MCP and one lab abstraction. The default provider is a host-level or
@@ -1559,9 +1565,11 @@ Required hardening before treating the design as production-ready:
   provider contract and `lab-runner` profile. Bounded local lab-state workspace
   sync, artifact export policy, reboot, target listing, and baseline metadata
   session/readiness records, base image catalog import/register flows, and
-  qemu-img overlay materialization are implemented. Remaining work is richer
-  guest-agent readiness probes, bounded in-guest workspace/artifact transport,
-  and CI/provider-specific smoke jobs.
+  qemu-img overlay materialization are implemented. A bounded guest transport
+  contract for push/pull is implemented with provider-injected runner hooks and
+  safe unavailable diagnostics by default. Remaining work is richer guest-agent
+  readiness probes, real provider-specific guest transport implementations, and
+  CI/provider-specific smoke jobs.
 - Owner identity hardening is implemented: host CLI and in-container MCP now
   share a canonical profile/worktree-aware owner basis, with tests covering
   profile separation, worktree separation, broker CLI routing, and MCP context
