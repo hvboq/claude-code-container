@@ -4,7 +4,7 @@ import { commandPath, run } from "../commands.mjs";
 import { ownerId, slug } from "../context.mjs";
 import { fail, jsonResult, textResult } from "../responses.mjs";
 import { findIosRealDevice, readIosRealDevices, updateIosRealDevice, writeIosRealDevices } from "../state/ios-device-state.mjs";
-import { claimPhysicalLease, releasePhysicalLease } from "../state/physical-lease-store.mjs";
+import { claimPhysicalLease, releasePhysicalLease, startPhysicalLeaseHeartbeat } from "../state/physical-lease-store.mjs";
 import { iosAppiumDiscovery, iosDiscovery } from "./ios-simulator.mjs";
 
 const IOS_REAL_CAPABILITIES = [
@@ -451,6 +451,7 @@ export async function handleIosRealTool(name, args) {
                 updatedAt: now(),
             };
             writeIosRealDevices([...devices, device]);
+            startPhysicalLeaseHeartbeat("ios-device", udid, id);
             return jsonResult({ device });
         }
 

@@ -4,7 +4,7 @@ import { run, runBuffer, runWithTimeout } from "../commands.mjs";
 import { ownerId, slug } from "../context.mjs";
 import { fail, jsonResult, textResult } from "../responses.mjs";
 import { findAndroidRealDevice, readAndroidRealDevices, updateAndroidRealDevice, writeAndroidRealDevices } from "../state/android-device-state.mjs";
-import { claimPhysicalLease, releasePhysicalLease } from "../state/physical-lease-store.mjs";
+import { claimPhysicalLease, releasePhysicalLease, startPhysicalLeaseHeartbeat } from "../state/physical-lease-store.mjs";
 
 const ANDROID_REAL_CAPABILITIES = [
     "device_inventory", "device_attach", "device_detach", "device_start", "device_stop",
@@ -468,6 +468,7 @@ export async function handleAndroidRealTool(name, args) {
                 updatedAt: now(),
             };
             writeAndroidRealDevices([...devices, device]);
+            startPhysicalLeaseHeartbeat("android-device", resolvedSerial, id);
             return jsonResult({ device });
         }
 

@@ -694,6 +694,8 @@ export async function brokerLease(options = {}) {
     const action = typeof options.action === "string" ? options.action : "";
     const methodByAction = {
         claim: "broker.lease.claim",
+        heartbeat: "broker.lease.heartbeat",
+        prune: "broker.lease.prune",
         list: "broker.lease.list",
         release: "broker.lease.release",
     };
@@ -716,6 +718,7 @@ export async function brokerLease(options = {}) {
             deviceId: options.deviceId,
             connection: options.connection,
             transport: options.transport,
+            ttlMs: options.ttlMs,
             all: options.all,
         },
     });

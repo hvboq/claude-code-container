@@ -154,12 +154,20 @@ describe("device-lab MCP Android real-device flows with fake SDK", () => {
             hardwareId: "R5LEASED999",
             ownerId: "other-owner",
             deviceId: "android-device-foreign",
+            updatedAt: new Date().toISOString(),
+            heartbeatAt: new Date().toISOString(),
+            ttlMs: 60 * 60 * 1000,
+            expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
         }));
         writeFileSync(join(androidLeaseDir, `${encodeURIComponent("192.168.1.52:5555")}.json`), JSON.stringify({
             backend: "android-device",
             hardwareId: "192.168.1.52:5555",
             ownerId: "other-owner",
             deviceId: "android-device-wifi-foreign",
+            updatedAt: new Date().toISOString(),
+            heartbeatAt: new Date().toISOString(),
+            ttlMs: 60 * 60 * 1000,
+            expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
         }));
         const rejectLeased = await client.callTool({
             name: "device_attach",

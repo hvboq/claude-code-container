@@ -16,6 +16,10 @@ export const DEVICE_BROKER_COMMAND_TIMEOUT_MS = 5000;
 export const DEVICE_BROKER_COMMAND_OUTPUT_LIMIT = 32 * 1024;
 const DEVICE_BROKER_DETACHED_READY_MS = 150;
 const DEVICE_BROKER_RECORDING_STOP_TIMEOUT_MS = 3000;
+const DEVICE_BROKER_PHYSICAL_LEASE_TTL_MS = 60 * 60 * 1000;
+const DEVICE_BROKER_PHYSICAL_LEASE_MIN_TTL_MS = 30 * 1000;
+const DEVICE_BROKER_PHYSICAL_LEASE_MAX_TTL_MS = 24 * 60 * 60 * 1000;
+const DEVICE_BROKER_PHYSICAL_LEASE_HEARTBEAT_INTERVAL_MS = 5 * 60 * 1000;
 const DEVICE_BROKER_BACKEND_STATE_KEYS = ["android", "android-device", "ios", "ios-device", "windows", "macos"];
 const DEVICE_BROKER_PHYSICAL_BACKENDS = new Set(["android-device", "ios-device"]);
 const DEVICE_BROKER_MACOS_PROVIDERS = new Set(["tart", "vz", "utmctl"]);
@@ -89,6 +93,7 @@ type LeaseParamSuccess = {
     deviceId: string | null;
     connection: string;
     transport: object;
+    ttlMs: number;
 };
 type CommandParamError = { ok: false; status: number; error: string; allowed?: string[] };
 type CommandParamSuccess = {
@@ -1310,7 +1315,15 @@ function physicalLeaseLockFile(backend: string, hardwareId: string) {
     return join(physicalLeaseLocksDir(backend), `${encodeURIComponent(hardwareId)}.json`);
 }
 
-function validateLeaseParams(params: unknown, action: "claim" | "list" | "release"): LeaseParamError | LeaseParamSuccess {
+function normalizedLeaseTtlMs(value: unknown) {
+    if (value === undefined || value === null) return DEVICE_BROKER_PHYSICAL_LEASE_TTL_MS;
+    if (typeof value !== "number" || !Number.isInteger(value) || value < DEVICE_BROKER_PHYSICAL_LEASE_MIN_TTL_MS || value > DEVICE_BROKER_PHYSICAL_LEASE_MAX_TTL_MS) {
+        return null;
+    }
+    return value;
+}
+
+function validateLeaseParams(params: unknown, action: "claim" | "list" | "release" | "heartbeat" | "prune"): LeaseParamError | LeaseParamSuccess {
     if (!params || typeof params !== "object" || Array.isArray(params)) {
         return { ok: false, status: 400, error: "invalid-lease-params" };
     }
@@ -1323,7 +1336,7 @@ function validateLeaseParams(params: unknown, action: "claim" | "list" | "releas
         return { ok: false, status: 403, error: "all-owner-lease-list-requires-admin" };
     }
     const hardwareId = typeof input.hardwareId === "string" ? input.hardwareId.trim() : "";
-    if (action !== "list" && (!hardwareId || hardwareId.length > 256 || /[\u0000-\u001f]/.test(hardwareId))) {
+    if (action !== "list" && action !== "prune" && (!hardwareId || hardwareId.length > 256 || /[\u0000-\u001f]/.test(hardwareId))) {
         return { ok: false, status: 400, error: "invalid-hardware-id" };
     }
     const deviceId = typeof input.deviceId === "string" ? input.deviceId.trim() : null;
@@ -1337,7 +1350,11 @@ function validateLeaseParams(params: unknown, action: "claim" | "list" | "releas
     const transport = input.transport && typeof input.transport === "object" && !Array.isArray(input.transport)
         ? input.transport
         : {};
-    return { ok: true, backend, hardwareId, deviceId, connection, transport };
+    const ttlMs = normalizedLeaseTtlMs(input.ttlMs);
+    if (ttlMs === null) {
+        return { ok: false, status: 400, error: "invalid-lease-ttl-ms" };
+    }
+    return { ok: true, backend, hardwareId, deviceId, connection, transport, ttlMs };
 }
 
 function leaseParamError(parsed: LeaseParamError) {
@@ -1359,20 +1376,95 @@ function readLeaseFile(file: string) {
     }
 }
 
+function leaseExpiryFrom(updatedAt: string, ttlMs: number) {
+    return new Date(new Date(updatedAt).getTime() + ttlMs).toISOString();
+}
+
+function leaseTtlMs(lease: Record<string, unknown> | null | undefined) {
+    return typeof lease?.ttlMs === "number" && Number.isInteger(lease.ttlMs) && lease.ttlMs > 0
+        ? lease.ttlMs
+        : DEVICE_BROKER_PHYSICAL_LEASE_TTL_MS;
+}
+
+function leaseExpiresAt(lease: Record<string, unknown>) {
+    if (typeof lease.expiresAt === "string" && !Number.isNaN(Date.parse(lease.expiresAt))) return lease.expiresAt;
+    const updatedAt = typeof lease.updatedAt === "string" && !Number.isNaN(Date.parse(lease.updatedAt)) ? lease.updatedAt : new Date(0).toISOString();
+    return leaseExpiryFrom(updatedAt, leaseTtlMs(lease));
+}
+
+function leaseExpired(lease: Record<string, unknown>, nowMs = Date.now()) {
+    return Date.parse(leaseExpiresAt(lease)) <= nowMs;
+}
+
+function withLeaseExpiry(lease: Record<string, unknown>, ttlMs = leaseTtlMs(lease), now = new Date().toISOString()) {
+    return {
+        ...lease,
+        ttlMs,
+        heartbeatAt: now,
+        updatedAt: now,
+        expiresAt: leaseExpiryFrom(now, ttlMs),
+    };
+}
+
+function writeLeaseFile(file: string, lease: Record<string, unknown>) {
+    writeFileSync(file, JSON.stringify(lease, null, 2), { mode: 0o600 });
+}
+
+const brokerPhysicalLeaseHeartbeatTimers = new Map<string, ReturnType<typeof setInterval>>();
+
+function brokerPhysicalLeaseHeartbeatKey(ownerId: string, backend: string, hardwareId: string, deviceId?: string) {
+    return `${ownerId}\0${backend}\0${hardwareId}\0${deviceId || ""}`;
+}
+
+function brokerPhysicalLeaseHeartbeatIntervalMs(ttlMs: number) {
+    return Math.max(10 * 1000, Math.min(DEVICE_BROKER_PHYSICAL_LEASE_HEARTBEAT_INTERVAL_MS, Math.floor(ttlMs / 3)));
+}
+
+function stopBrokerPhysicalLeaseHeartbeat(ownerId: string, backend: string, hardwareId: string, deviceId?: string) {
+    const key = brokerPhysicalLeaseHeartbeatKey(ownerId, backend, hardwareId, deviceId);
+    const timer = brokerPhysicalLeaseHeartbeatTimers.get(key);
+    if (!timer) return false;
+    clearInterval(timer);
+    brokerPhysicalLeaseHeartbeatTimers.delete(key);
+    return true;
+}
+
+function startBrokerPhysicalLeaseHeartbeat(ownerId: string, backend: string, hardwareId: string, deviceId: string, ttlMs = DEVICE_BROKER_PHYSICAL_LEASE_TTL_MS) {
+    stopBrokerPhysicalLeaseHeartbeat(ownerId, backend, hardwareId, deviceId);
+    const intervalMs = brokerPhysicalLeaseHeartbeatIntervalMs(ttlMs);
+    const timer = setInterval(() => {
+        const result = heartbeatPhysicalBrokerLease(ownerId, { backend, hardwareId, deviceId, ttlMs });
+        if (result.status !== 200) stopBrokerPhysicalLeaseHeartbeat(ownerId, backend, hardwareId, deviceId);
+    }, intervalMs);
+    timer.unref?.();
+    brokerPhysicalLeaseHeartbeatTimers.set(brokerPhysicalLeaseHeartbeatKey(ownerId, backend, hardwareId, deviceId), timer);
+    return { intervalMs, ttlMs };
+}
+
+function stopAllBrokerPhysicalLeaseHeartbeats() {
+    for (const timer of brokerPhysicalLeaseHeartbeatTimers.values()) clearInterval(timer);
+    brokerPhysicalLeaseHeartbeatTimers.clear();
+}
+
 function listPhysicalLeases(ownerId: string, backend: string) {
     const locksDir = physicalLeaseLocksDir(backend);
     if (!existsSync(locksDir)) return [];
-    return readdirSync(locksDir)
-        .filter((name) => name.endsWith(".json"))
-        .map((name) => readLeaseFile(join(locksDir, name)))
-        .filter((lease) => lease && lease.ownerId === ownerId);
+    const leases = [];
+    for (const name of readdirSync(locksDir).filter((entry) => entry.endsWith(".json"))) {
+        const file = join(locksDir, name);
+        const lease = readLeaseFile(file);
+        if (!lease || lease.ownerId !== ownerId) continue;
+        if (leaseExpired(lease)) {
+            try { unlinkSync(file); } catch { /* ignore stale lease cleanup failure */ }
+            continue;
+        }
+        leases.push({ ...lease, expiresAt: leaseExpiresAt(lease), ttlMs: leaseTtlMs(lease) });
+    }
+    return leases;
 }
 
-function claimPhysicalLease(ownerId: string, params: unknown) {
-    const parsed = validateLeaseParams(params, "claim");
-    if (!parsed.ok) return leaseParamError(parsed);
-    const now = new Date().toISOString();
-    const lease = {
+function createPhysicalLease(ownerId: string, parsed: LeaseParamSuccess, now: string) {
+    return withLeaseExpiry({
         backend: parsed.backend,
         hardwareId: parsed.hardwareId,
         ownerId,
@@ -1380,8 +1472,14 @@ function claimPhysicalLease(ownerId: string, params: unknown) {
         connection: parsed.connection,
         transport: parsed.transport,
         claimedAt: now,
-        updatedAt: now,
-    };
+    }, parsed.ttlMs, now);
+}
+
+function claimPhysicalLease(ownerId: string, params: unknown): BrokerRpcResult {
+    const parsed = validateLeaseParams(params, "claim");
+    if (!parsed.ok) return leaseParamError(parsed);
+    const now = new Date().toISOString();
+    const lease = createPhysicalLease(ownerId, parsed, now);
     mkdirSync(physicalLeaseLocksDir(parsed.backend), { recursive: true });
     const file = physicalLeaseLockFile(parsed.backend, parsed.hardwareId);
     try {
@@ -1395,7 +1493,17 @@ function claimPhysicalLease(ownerId: string, params: unknown) {
     } catch (error) {
         const existing = readLeaseFile(file);
         if (existing?.ownerId === ownerId) {
-            return { status: 200, payload: { ok: true, result: { lease: existing, created: false, reused: true } } };
+            if (leaseExpired(existing)) {
+                try { unlinkSync(file); } catch { /* retry below will report conflict if cleanup failed */ }
+                if (!existsSync(file)) return claimPhysicalLease(ownerId, params);
+            }
+            const refreshed = withLeaseExpiry(existing, parsed.ttlMs, now);
+            writeLeaseFile(file, refreshed);
+            return { status: 200, payload: { ok: true, result: { lease: refreshed, created: false, reused: true, heartbeat: true } } };
+        }
+        if (existing && leaseExpired(existing)) {
+            try { unlinkSync(file); } catch { /* retry below will report conflict if cleanup failed */ }
+            if (!existsSync(file)) return claimPhysicalLease(ownerId, params);
         }
         return {
             status: 409,
@@ -1406,6 +1514,31 @@ function claimPhysicalLease(ownerId: string, params: unknown) {
             },
         };
     }
+}
+
+function heartbeatPhysicalBrokerLease(ownerId: string, params: unknown) {
+    const parsed = validateLeaseParams(params, "heartbeat");
+    if (!parsed.ok) return leaseParamError(parsed);
+    const file = physicalLeaseLockFile(parsed.backend, parsed.hardwareId);
+    const existing = existsSync(file) ? readLeaseFile(file) : null;
+    if (!existing) return { status: 404, payload: { ok: false, error: "physical-lease-not-found" } };
+    if (existing.ownerId !== ownerId) {
+        if (leaseExpired(existing)) {
+            try { unlinkSync(file); } catch { /* ignore */ }
+            return { status: 404, payload: { ok: false, error: "physical-lease-expired", pruned: true, lease: existing } };
+        }
+        return { status: 403, payload: { ok: false, error: "physical-lease-owned-by-another-owner", conflict: existing } };
+    }
+    if (parsed.deviceId && existing.deviceId && existing.deviceId !== parsed.deviceId) {
+        return { status: 409, payload: { ok: false, error: "physical-lease-device-mismatch", lease: existing } };
+    }
+    if (leaseExpired(existing)) {
+        try { unlinkSync(file); } catch { /* ignore */ }
+        return { status: 404, payload: { ok: false, error: "physical-lease-expired", pruned: true, lease: existing } };
+    }
+    const refreshed = withLeaseExpiry(existing, parsed.ttlMs);
+    writeLeaseFile(file, refreshed);
+    return { status: 200, payload: { ok: true, result: { lease: refreshed, heartbeat: true } } };
 }
 
 function releasePhysicalBrokerLease(ownerId: string, params: unknown) {
@@ -1420,8 +1553,31 @@ function releasePhysicalBrokerLease(ownerId: string, params: unknown) {
     if (parsed.deviceId && existing.deviceId && existing.deviceId !== parsed.deviceId) {
         return { status: 409, payload: { ok: false, error: "physical-lease-device-mismatch", lease: existing } };
     }
+    stopBrokerPhysicalLeaseHeartbeat(ownerId, parsed.backend, parsed.hardwareId, parsed.deviceId || undefined);
     unlinkSync(file);
     return { status: 200, payload: { ok: true, result: { released: true, lease: existing } } };
+}
+
+function prunePhysicalBrokerLeases(ownerId: string, params: unknown) {
+    const parsed = validateLeaseParams(params, "prune");
+    if (!parsed.ok) return leaseParamError(parsed);
+    const locksDir = physicalLeaseLocksDir(parsed.backend);
+    const pruned: Array<Record<string, unknown>> = [];
+    if (!existsSync(locksDir)) {
+        return { status: 200, payload: { ok: true, result: { ownerId, backend: parsed.backend, pruned } } };
+    }
+    for (const name of readdirSync(locksDir).filter((entry) => entry.endsWith(".json"))) {
+        const file = join(locksDir, name);
+        const lease = readLeaseFile(file);
+        if (!lease || lease.ownerId !== ownerId || !leaseExpired(lease)) continue;
+        try {
+            unlinkSync(file);
+            pruned.push({ ...lease, expired: true, expiresAt: leaseExpiresAt(lease) });
+        } catch {
+            // A later prune can retry.
+        }
+    }
+    return { status: 200, payload: { ok: true, result: { ownerId, backend: parsed.backend, pruned } } };
 }
 
 function listPhysicalBrokerLeases(ownerId: string, params: unknown) {
@@ -1676,7 +1832,8 @@ function brokerAttachAndroid(ownerId: string, parsed: AttachParamSuccess, normal
         releasePhysicalBrokerLease(ownerId, { backend: parsed.backend, hardwareId: target, deviceId: parsed.deviceId });
         return { status: 500, payload: { ok: false, error: "owner-state-write-failed", detail: error instanceof Error ? error.message : String(error) } };
     }
-    return { status: 200, payload: { ok: true, result: { device, lease: leasePayload.result?.lease, provider: "adb", inventory } } };
+    const heartbeat = startBrokerPhysicalLeaseHeartbeat(ownerId, parsed.backend, target, parsed.deviceId, leaseTtlMs(leasePayload.result?.lease as Record<string, unknown>));
+    return { status: 200, payload: { ok: true, result: { device, lease: leasePayload.result?.lease, heartbeat, provider: "adb", inventory } } };
 }
 
 function brokerAttachIos(ownerId: string, parsed: AttachParamSuccess, normalized: ReturnType<typeof normalizeBrokerOptions>) {
@@ -1733,7 +1890,8 @@ function brokerAttachIos(ownerId: string, parsed: AttachParamSuccess, normalized
         releasePhysicalBrokerLease(ownerId, { backend: parsed.backend, hardwareId: parsed.udid, deviceId: parsed.deviceId });
         return { status: 500, payload: { ok: false, error: "owner-state-write-failed", detail: error instanceof Error ? error.message : String(error) } };
     }
-    return { status: 200, payload: { ok: true, result: { device, lease: leasePayload.result?.lease, provider: "xcrun", inventory } } };
+    const heartbeat = startBrokerPhysicalLeaseHeartbeat(ownerId, parsed.backend, parsed.udid, parsed.deviceId, leaseTtlMs(leasePayload.result?.lease as Record<string, unknown>));
+    return { status: 200, payload: { ok: true, result: { device, lease: leasePayload.result?.lease, heartbeat, provider: "xcrun", inventory } } };
 }
 
 function appleTrustStatus(ownerId: string, params: unknown, normalized: ReturnType<typeof normalizeBrokerOptions>) {
@@ -1802,6 +1960,7 @@ function detachPhysicalDevice(ownerId: string, params: unknown) {
     const device = devices.find((candidate) => candidate && typeof candidate === "object" && (candidate as { id?: unknown }).id === parsed.deviceId) as Record<string, unknown> | undefined;
     if (!device) return { status: 404, payload: { ok: false, error: "owner-device-not-found", deviceId: parsed.deviceId } };
     const hardwareId = parsed.backend === "android-device" ? String(device.serial || "") : String(device.udid || "");
+    if (hardwareId) stopBrokerPhysicalLeaseHeartbeat(ownerId, parsed.backend, hardwareId, parsed.deviceId);
     if (hardwareId) releasePhysicalBrokerLease(ownerId, { backend: parsed.backend, hardwareId, deviceId: parsed.deviceId });
     writeOwnerDevices(ownerId, parsed.stateKey, devices.filter((candidate) => !(candidate && typeof candidate === "object" && (candidate as { id?: unknown }).id === parsed.deviceId)));
     return { status: 200, payload: { ok: true, result: { detached: parsed.deviceId, device, physicalDevicePoweredOff: false, disconnected: false } } };
@@ -3288,6 +3447,8 @@ async function handleBrokerRpc(ownerId: string, body: unknown, normalized: Retur
     if (method === "broker.cleanup.owner") return cleanupOwnerRuntime(ownerId, rpc.params, normalized);
     if (method === "broker.lease.claim") return claimPhysicalLease(ownerId, rpc.params);
     if (method === "broker.lease.list") return listPhysicalBrokerLeases(ownerId, rpc.params);
+    if (method === "broker.lease.heartbeat") return heartbeatPhysicalBrokerLease(ownerId, rpc.params);
+    if (method === "broker.lease.prune") return prunePhysicalBrokerLeases(ownerId, rpc.params);
     if (method === "broker.lease.release") return releasePhysicalBrokerLease(ownerId, rpc.params);
     if (method === "broker.physical.attach") return attachPhysicalDevice(ownerId, rpc.params, normalized);
     if (method === "broker.physical.detach") return detachPhysicalDevice(ownerId, rpc.params);
@@ -3319,7 +3480,7 @@ function authorizeBrokerRpc(req: IncomingMessage, ownerId: string): { ok: true }
 export function createDeviceBrokerServer(options: DeviceBrokerOptions = {}): Server {
     const normalized = normalizeBrokerOptions(options);
     const startedAt = normalized.startedAt;
-    return createServer(async (req: IncomingMessage, res: ServerResponse) => {
+    const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
         const url = new URL(req.url || "/", `http://${req.headers.host || `${normalized.host}:${normalized.port}`}`);
         if (url.pathname === "/health") {
             if (req.method !== "GET") {
@@ -3376,6 +3537,8 @@ export function createDeviceBrokerServer(options: DeviceBrokerOptions = {}): Ser
         }
         writeJson(res, 404, { ok: false, error: "not-found", path: url.pathname });
     });
+    server.once("close", stopAllBrokerPhysicalLeaseHeartbeats);
+    return server;
 }
 
 export function formatDeviceBrokerStatus(options: DeviceBrokerOptions = {}): string {

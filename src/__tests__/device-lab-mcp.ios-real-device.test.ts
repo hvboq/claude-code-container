@@ -102,6 +102,10 @@ describe("device-lab MCP iOS real-device flows with fake xctrace/Appium", () => 
             hardwareId: "00008101-00DEADBEEFCAFE00",
             ownerId: "other-owner",
             deviceId: "ios-device-foreign",
+            updatedAt: new Date().toISOString(),
+            heartbeatAt: new Date().toISOString(),
+            ttlMs: 60 * 60 * 1000,
+            expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
         }));
         const rejectLeased = await client.callTool({
             name: "device_attach",

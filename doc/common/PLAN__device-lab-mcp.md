@@ -499,6 +499,13 @@ Broker contract status:
   by atomic lock files under
   `~/.ccc/devices/physical-leases/<backend>/locks`, so one CCC owner cannot
   overwrite or release another owner's USB/Wi-Fi real-device reservation.
+  Lease records include `ttlMs`, `heartbeatAt`, and `expiresAt`.
+  `device_broker_lease` also supports `heartbeat` to extend a current-owner
+  lease and `prune` to remove only expired leases owned by the current CCC
+  owner. Expired foreign locks are recoverable by a new claim, while unexpired
+  foreign locks still conflict. Pruning removes only lock metadata; it never
+  powers off, disconnects, erases, pairs, or otherwise mutates physical
+  hardware.
 - `device_broker_attach` explicitly attaches, detaches, or lists physical
   Android/iOS devices through a running or explicitly autolaunched broker.
   Android Wi-Fi attach claims the host-wide lease before `adb connect`, verifies
@@ -1552,9 +1559,13 @@ Required hardening before treating the design as production-ready:
   reuse the same contract for device upload/download, recording `localPath`,
   macOS VM SSH key paths, in-guest transfer channels, and secret content
   scanning/redaction.
-- Add lease TTL, heartbeat, and recovery semantics for physical Android/iOS
-  devices so host reboot, broker restart, or container teardown cannot leave
-  stale exclusive leases indefinitely.
+- Physical Android/iOS lease TTL, heartbeat, and recovery semantics are
+  implemented for broker and direct-provider lease stores. Leases include
+  expiry metadata, current-owner heartbeat refresh, owner-scoped expired lease
+  pruning, expired same-owner lock rebinding, expired-foreign-lock recovery on
+  claim, direct-provider attach heartbeat timers while the MCP process is alive,
+  and broker-managed heartbeat timers for attached physical devices while the
+  broker process is alive. Remaining work is to add lab bench health checks.
 - Classify destructive actions and require policy gates for AVD/simulator
   deletion, simulator erase, app uninstall, app-data clearing, snapshot
   restore/delete, force delete, and device network/system changes.

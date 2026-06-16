@@ -90,6 +90,7 @@ describe("device-lab host broker physical attach and CLI", () => {
                         transport: { type: "wifi", host: "192.168.1.80", port: 5555 },
                     }),
                     lease: expect.objectContaining({ hardwareId: "192.168.1.80:5555", ownerId }),
+                    heartbeat: expect.objectContaining({ ttlMs: expect.any(Number), intervalMs: expect.any(Number) }),
                 }),
             }));
             expect(commandRunner).toHaveBeenCalledWith(expect.objectContaining({ provider: "adb", args: ["connect", "192.168.1.80:5555"] }), expect.any(Object));
@@ -113,6 +114,7 @@ describe("device-lab host broker physical attach and CLI", () => {
                         transport: expect.objectContaining({ type: "wifi", host: "network-iphone.local", visibleVia: "xctrace" }),
                     }),
                     lease: expect.objectContaining({ hardwareId: "00008120-00AA00BB00CC00DD", ownerId }),
+                    heartbeat: expect.objectContaining({ ttlMs: expect.any(Number), intervalMs: expect.any(Number) }),
                 }),
             }));
 
@@ -146,6 +148,196 @@ describe("device-lab host broker physical attach and CLI", () => {
             rmSync(ownerRoot, { recursive: true, force: true });
             rmSync(androidLease, { force: true });
             rmSync(iosLease, { force: true });
+        }
+    });
+
+    it("supports physical lease TTL, heartbeat, prune, and expired foreign lease recovery", async () => {
+        const ownerId = "1111aaaabbbbcccc";
+        const foreignOwner = "2222ffffeeee0000";
+        const serial = "10.10.0.8:5555";
+        const expiredSerial = "10.10.0.9:5555";
+        const staleSerial = "10.10.0.10:5555";
+        const leaseDir = join(homedir(), ".ccc/devices/physical-leases/android-device/locks");
+        const leasePath = (hardwareId: string) => join(leaseDir, `${encodeURIComponent(hardwareId)}.json`);
+        const server = createDeviceBrokerServer({
+            cwd: "/project/broker-physical-lease-ttl-test",
+            host: "127.0.0.1",
+            port: 0,
+        });
+        const baseUrl = await listen(server);
+        const endpoint = `${baseUrl}/v1/owners/${ownerId}/rpc`;
+        const headers = { "content-type": "application/json", "x-ccc-device-token": deviceBrokerOwnerToken(ownerId) };
+        try {
+            const claim = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.lease.claim",
+                    params: { backend: "android-device", hardwareId: serial, deviceId: "android-ttl", ttlMs: 60000 },
+                }),
+            });
+            expect(claim.status).toBe(200);
+            const claimPayload = await claim.json();
+            expect(claimPayload).toEqual(expect.objectContaining({
+                ok: true,
+                result: expect.objectContaining({
+                    created: true,
+                    lease: expect.objectContaining({
+                        hardwareId: serial,
+                        ownerId,
+                        ttlMs: 60000,
+                        heartbeatAt: expect.any(String),
+                        expiresAt: expect.any(String),
+                    }),
+                }),
+            }));
+            const firstExpires = Date.parse(claimPayload.result.lease.expiresAt);
+
+            const heartbeat = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.lease.heartbeat",
+                    params: { backend: "android-device", hardwareId: serial, deviceId: "android-ttl", ttlMs: 120000 },
+                }),
+            });
+            expect(heartbeat.status).toBe(200);
+            const heartbeatPayload = await heartbeat.json();
+            expect(heartbeatPayload).toEqual(expect.objectContaining({
+                ok: true,
+                result: expect.objectContaining({
+                    heartbeat: true,
+                    lease: expect.objectContaining({ ttlMs: 120000 }),
+                }),
+            }));
+            expect(Date.parse(heartbeatPayload.result.lease.expiresAt)).toBeGreaterThan(firstExpires);
+
+            mkdirSync(leaseDir, { recursive: true });
+            writeFileSync(leasePath(staleSerial), JSON.stringify({
+                backend: "android-device",
+                hardwareId: staleSerial,
+                ownerId,
+                deviceId: "android-stale",
+                claimedAt: "2000-01-01T00:00:00.000Z",
+                updatedAt: "2000-01-01T00:00:00.000Z",
+                heartbeatAt: "2000-01-01T00:00:00.000Z",
+                ttlMs: 60000,
+                expiresAt: "2000-01-01T00:01:00.000Z",
+            }, null, 2));
+            const prune = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ method: "broker.lease.prune", params: { backend: "android-device" } }),
+            });
+            expect(prune.status).toBe(200);
+            expect(await prune.json()).toEqual(expect.objectContaining({
+                ok: true,
+                result: expect.objectContaining({
+                    pruned: [expect.objectContaining({ hardwareId: staleSerial, expired: true })],
+                }),
+            }));
+            expect(existsSync(leasePath(staleSerial))).toBe(false);
+
+            const sameOwnerExpired = "10.10.0.12:5555";
+            writeFileSync(leasePath(sameOwnerExpired), JSON.stringify({
+                backend: "android-device",
+                hardwareId: sameOwnerExpired,
+                ownerId,
+                deviceId: "old-owner-device",
+                claimedAt: "2000-01-01T00:00:00.000Z",
+                updatedAt: "2000-01-01T00:00:00.000Z",
+                heartbeatAt: "2000-01-01T00:00:00.000Z",
+                ttlMs: 60000,
+                expiresAt: "2000-01-01T00:01:00.000Z",
+            }, null, 2));
+            const sameOwnerRebound = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.lease.claim",
+                    params: { backend: "android-device", hardwareId: sameOwnerExpired, deviceId: "new-owner-device" },
+                }),
+            });
+            expect(sameOwnerRebound.status).toBe(200);
+            expect(await sameOwnerRebound.json()).toEqual(expect.objectContaining({
+                ok: true,
+                result: expect.objectContaining({
+                    created: true,
+                    lease: expect.objectContaining({ hardwareId: sameOwnerExpired, ownerId, deviceId: "new-owner-device" }),
+                }),
+            }));
+
+            writeFileSync(leasePath(expiredSerial), JSON.stringify({
+                backend: "android-device",
+                hardwareId: expiredSerial,
+                ownerId: foreignOwner,
+                deviceId: "foreign-expired",
+                claimedAt: "2000-01-01T00:00:00.000Z",
+                updatedAt: "2000-01-01T00:00:00.000Z",
+                ttlMs: 60000,
+                expiresAt: "2000-01-01T00:01:00.000Z",
+            }, null, 2));
+            const recovered = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.lease.claim",
+                    params: { backend: "android-device", hardwareId: expiredSerial, deviceId: "android-recovered" },
+                }),
+            });
+            expect(recovered.status).toBe(200);
+            expect(await recovered.json()).toEqual(expect.objectContaining({
+                ok: true,
+                result: expect.objectContaining({
+                    created: true,
+                    lease: expect.objectContaining({ hardwareId: expiredSerial, ownerId, deviceId: "android-recovered" }),
+                }),
+            }));
+
+            const activeForeign = "10.10.0.11:5555";
+            writeFileSync(leasePath(activeForeign), JSON.stringify({
+                backend: "android-device",
+                hardwareId: activeForeign,
+                ownerId: foreignOwner,
+                deviceId: "foreign-active",
+                claimedAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+                ttlMs: 60000,
+                expiresAt: new Date(Date.now() + 60000).toISOString(),
+            }, null, 2));
+            const conflict = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.lease.claim",
+                    params: { backend: "android-device", hardwareId: activeForeign, deviceId: "android-conflict" },
+                }),
+            });
+            expect(conflict.status).toBe(409);
+            expect(await conflict.json()).toEqual(expect.objectContaining({
+                ok: false,
+                error: "physical-lease-conflict",
+                conflict: expect.objectContaining({ ownerId: foreignOwner }),
+            }));
+
+            const foreignHeartbeat = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.lease.heartbeat",
+                    params: { backend: "android-device", hardwareId: activeForeign },
+                }),
+            });
+            expect(foreignHeartbeat.status).toBe(403);
+            expect(await foreignHeartbeat.json()).toEqual(expect.objectContaining({
+                ok: false,
+                error: "physical-lease-owned-by-another-owner",
+            }));
+        } finally {
+            await close(server);
+            for (const hardwareId of [serial, expiredSerial, staleSerial, "10.10.0.11:5555", "10.10.0.12:5555"]) {
+                rmSync(leasePath(hardwareId), { force: true });
+            }
         }
     });
 

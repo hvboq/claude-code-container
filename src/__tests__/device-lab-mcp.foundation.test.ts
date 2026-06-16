@@ -154,8 +154,9 @@ describe("device-lab MCP foundation and definitions", () => {
         expect(brokerLeaseTool?.inputSchema).toEqual(expect.objectContaining({
             required: ["action", "backend"],
             properties: expect.objectContaining({
-                action: expect.objectContaining({ enum: ["claim", "list", "release"] }),
+                action: expect.objectContaining({ enum: ["claim", "heartbeat", "prune", "list", "release"] }),
                 backend: expect.objectContaining({ enum: ["android-device", "ios-device"] }),
+                ttlMs: expect.objectContaining({ minimum: 30000, maximum: 86400000 }),
                 hostCandidates: expect.objectContaining({ maxItems: 8 }),
                 timeoutMs: expect.objectContaining({ maximum: 2000 }),
                 autolaunch: expect.objectContaining({ type: "boolean" }),

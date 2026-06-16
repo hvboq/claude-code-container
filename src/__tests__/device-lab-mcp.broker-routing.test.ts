@@ -403,6 +403,29 @@ describe("device-lab MCP broker routing", () => {
                     hardwareId: "10.0.0.8:5555",
                     connection: "wifi",
                     transport: { host: "10.0.0.8", port: 5555 },
+                    expiresAt: expect.any(String),
+                }),
+            }));
+
+            const heartbeat = await client.callTool({
+                name: "device_broker_lease",
+                arguments: {
+                    action: "heartbeat",
+                    backend: "android-device",
+                    hardwareId: "10.0.0.8:5555",
+                    deviceId: "android-wifi-phone",
+                    ttlMs: 120000,
+                    hostCandidates: ["127.0.0.1"],
+                    port: address.port,
+                    timeoutMs: 500,
+                },
+            });
+            expect(heartbeat.isError).not.toBe(true);
+            expect(JSON.parse(((heartbeat.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
+                ok: true,
+                result: expect.objectContaining({
+                    heartbeat: true,
+                    lease: expect.objectContaining({ ttlMs: 120000, expiresAt: expect.any(String) }),
                 }),
             }));
 
@@ -423,6 +446,22 @@ describe("device-lab MCP broker routing", () => {
             };
             expect(listPayload.ok).toBe(true);
             expect(listPayload.result.leases).toEqual([expect.objectContaining({ hardwareId: "10.0.0.8:5555" })]);
+
+            const prune = await client.callTool({
+                name: "device_broker_lease",
+                arguments: {
+                    action: "prune",
+                    backend: "android-device",
+                    hostCandidates: ["127.0.0.1"],
+                    port: address.port,
+                    timeoutMs: 500,
+                },
+            });
+            expect(prune.isError).not.toBe(true);
+            expect(JSON.parse(((prune.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
+                ok: true,
+                result: expect.objectContaining({ pruned: [] }),
+            }));
 
             const release = await client.callTool({
                 name: "device_broker_lease",

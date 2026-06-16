@@ -396,7 +396,7 @@ describe("device-lab host broker lifecycle commands", () => {
         const fakeAdb = join(process.env.HOME || tmpdir(), "fake-adb");
         writeFileSync(fakeAdb, "#!/bin/sh\nexit 0\n");
         chmodSync(fakeAdb, 0o755);
-        const stubborn = spawn(process.execPath, ["-e", "process.on('SIGINT',()=>{}); setInterval(()=>{}, 1000);"], {
+        const stubborn = spawn("sh", ["-c", "trap '' INT; while :; do sleep 1; done"], {
             detached: true,
             stdio: "ignore",
         });
