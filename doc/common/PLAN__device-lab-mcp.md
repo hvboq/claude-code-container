@@ -1600,7 +1600,10 @@ Required hardening before treating the design as production-ready:
   pruning, expired same-owner lock rebinding, expired-foreign-lock recovery on
   claim, direct-provider attach heartbeat timers while the MCP process is alive,
   and broker-managed heartbeat timers for attached physical devices while the
-  broker process is alive. Remaining work is to add lab bench health checks.
+  broker process is alive. `ccc devices doctor` now includes owner-scoped
+  physical lab bench health checks that correlate attached Android/iOS records
+  with lease locks and bounded host inventory diagnostics without starting
+  devices or brokers.
 - Classify destructive actions and require policy gates for AVD/simulator
   deletion, simulator erase, app uninstall, app-data clearing, snapshot
   restore/delete, force delete, and device network/system changes.

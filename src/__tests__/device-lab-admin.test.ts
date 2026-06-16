@@ -1,7 +1,9 @@
-import { readFileSync } from "fs";
+import { dirname, join } from "path";
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
     deviceLabAllOwnersSnapshot,
+    deviceLabBenchHealth,
     deviceLabOwnerId,
     deviceLabOwnerIdentity,
     formatDevicesAdminListAll,
@@ -118,5 +120,125 @@ describe("device-lab admin CLI formatters", () => {
         expect(backends).toContain("xcrun: missing");
         expect(doctor).toContain("Startup policy: lazy; these diagnostics do not start devices");
         expect(doctor).toContain("android-emulator: missing");
+        expect(doctor).toContain("Lab bench health:");
+        expect(doctor).toContain("android-device: SKIP - missing adb");
+    });
+
+    it("reports healthy current-owner physical bench leases and inventory", () => {
+        const cwd = "/project/admin-bench-healthy-test";
+        const { owner } = fixture.setupFixture(cwd);
+        const binDir = join(fixture.homeDir, "bin");
+        mkdirSync(binDir, { recursive: true });
+        process.env.PATH = binDir;
+        fixture.writeTool(binDir, "adb", "echo 'List of devices attached'; echo 'R5CREAL123 device product:pixel'; echo 'R5CREAL456 device product:pixel'; exit 0");
+        fixture.writeTool(binDir, "xcrun", "echo 'Real iPhone (17.5) (REAL-IOS-UDID)'; exit 0");
+
+        const health = deviceLabBenchHealth(cwd);
+        const doctor = formatDevicesDoctor(cwd);
+
+        expect(health.ownerId).toBe(owner);
+        expect(health.backends.find((backend) => backend.backend === "android-device")).toEqual(expect.objectContaining({
+            status: "PASS",
+            devices: expect.arrayContaining([
+                expect.objectContaining({ deviceId: "android-real", status: "healthy", hardwareId: "R5CREAL123", inventoryState: "present" }),
+                expect.objectContaining({ deviceId: "android-real-recording", status: "healthy", hardwareId: "R5CREAL456", inventoryState: "present" }),
+            ]),
+        }));
+        expect(health.backends.find((backend) => backend.backend === "ios-device")).toEqual(expect.objectContaining({
+            status: "PASS",
+            devices: [expect.objectContaining({ deviceId: "ios-real", status: "healthy", hardwareId: "REAL-IOS-UDID", inventoryState: "present" })],
+        }));
+        expect(JSON.stringify(health)).not.toContain("product:pixel");
+        expect(doctor).toContain("android-real: healthy hardware=R5CREAL123 inventory=present");
+        expect(doctor).toContain("ios-real: healthy hardware=REAL-IOS-UDID inventory=present");
+    });
+
+    it("classifies missing, expired, foreign, mismatch, and inventory-missing bench leases", () => {
+        const cwd = "/project/admin-bench-policy-test";
+        const { owner, androidDeviceFile, iosDeviceFile } = fixture.setupFixture(cwd);
+        const androidDevices = fixture.readDevices(androidDeviceFile);
+        const iosDevices = fixture.readDevices(iosDeviceFile);
+        writeFileSync(androidDeviceFile, JSON.stringify({
+            devices: [
+                ...androidDevices,
+                { id: "android-missing-lease", name: "Missing Lease", status: "attached", platform: "android", physical: true, serial: "NOLEASE" },
+                { id: "android-expired", name: "Expired Lease", status: "attached", platform: "android", physical: true, serial: "EXPIRED" },
+                { id: "android-foreign", name: "Foreign Lease", status: "attached", platform: "android", physical: true, serial: "FOREIGN" },
+                { id: "android-mismatch", name: "Mismatch Lease", status: "attached", platform: "android", physical: true, serial: "MISMATCH" },
+                { id: "android-detached", name: "Detached Physical", status: "detached", platform: "android", physical: true, serial: "DETACHED" },
+                { id: "android-attached-nonphysical", name: "Attached Nonphysical", status: "attached", platform: "android", serial: "NONPHYSICAL" },
+            ],
+        }));
+        writeFileSync(iosDeviceFile, JSON.stringify({
+            devices: [
+                ...iosDevices,
+                { id: "ios-no-inventory", name: "Inventory Missing", status: "attached", platform: "ios", physical: true, udid: "IOS-NOT-LISTED" },
+            ],
+        }));
+        const locks = [
+            ["android-device", "EXPIRED", { ownerId: owner, deviceId: "android-expired", expiresAt: "2000-01-01T00:00:00.000Z" }],
+            ["android-device", "FOREIGN", { ownerId: "other-owner", deviceId: "android-foreign", expiresAt: new Date(Date.now() + 60000).toISOString(), secret: "foreign-secret" }],
+            ["android-device", "MISMATCH", { ownerId: owner, deviceId: "different-device", expiresAt: new Date(Date.now() + 60000).toISOString() }],
+            ["ios-device", "IOS-NOT-LISTED", { ownerId: owner, deviceId: "ios-no-inventory", expiresAt: new Date(Date.now() + 60000).toISOString() }],
+        ] as const;
+        for (const [stateKey, hardwareId, lease] of locks) {
+            const lock = fixture.physicalLeaseLockPath(stateKey, hardwareId);
+            mkdirSync(dirname(lock), { recursive: true });
+            writeFileSync(lock, JSON.stringify({ backend: stateKey, hardwareId, ...lease }));
+        }
+        unlinkSync(fixture.physicalLeaseLockPath("android-device", "R5CREAL456"));
+        const binDir = join(fixture.homeDir, "bin");
+        mkdirSync(binDir, { recursive: true });
+        process.env.PATH = binDir;
+        fixture.writeTool(binDir, "adb", "echo 'R5CREAL123 device'; echo 'NOLEASE device'; echo 'EXPIRED device'; echo 'FOREIGN device'; echo 'MISMATCH device'; echo 'UNOWNED-SERIAL device'; exit 0");
+        fixture.writeTool(binDir, "xcrun", "echo 'Real iPhone (17.5) (REAL-IOS-UDID)'; echo 'Other iPhone (IOS-NOT-LISTED-SUFFIX)'; exit 0");
+
+        const health = deviceLabBenchHealth(cwd);
+        const allChecks = health.backends.flatMap((backend) => backend.devices);
+        const healthJson = JSON.stringify(health);
+
+        expect(allChecks).toEqual(expect.arrayContaining([
+            expect.objectContaining({ deviceId: "android-real-recording", status: "missing-lease" }),
+            expect.objectContaining({ deviceId: "android-missing-lease", status: "missing-lease" }),
+            expect.objectContaining({ deviceId: "android-expired", status: "expired-lease" }),
+            expect.objectContaining({ deviceId: "android-foreign", status: "foreign-lease" }),
+            expect.objectContaining({ deviceId: "android-mismatch", status: "device-mismatch" }),
+            expect.objectContaining({ deviceId: "ios-no-inventory", status: "inventory-missing" }),
+        ]));
+        expect(allChecks.map((check) => check.deviceId)).not.toContain("android-detached");
+        expect(allChecks.map((check) => check.deviceId)).not.toContain("android-attached-nonphysical");
+        expect(healthJson).not.toContain("other-owner");
+        expect(healthJson).not.toContain("foreign-secret");
+        expect(healthJson).not.toContain("UNOWNED-SERIAL");
+        expect(healthJson).not.toContain("IOS-NOT-LISTED-SUFFIX");
+        const doctor = formatDevicesDoctor(cwd);
+        expect(doctor).toContain("android-expired: expired-lease hardware=EXPIRED");
+        expect(doctor).toContain("android-foreign: foreign-lease hardware=FOREIGN");
+        expect(doctor).toContain("ios-no-inventory: inventory-missing hardware=IOS-NOT-LISTED");
+    });
+
+    it("reports physical bench inventory command failures without mutating device state", () => {
+        const cwd = "/project/admin-bench-command-failure-test";
+        const { androidDeviceFile } = fixture.setupFixture(cwd);
+        const before = readFileSync(androidDeviceFile, "utf-8");
+        const binDir = join(fixture.homeDir, "bin");
+        mkdirSync(binDir, { recursive: true });
+        process.env.PATH = binDir;
+        fixture.writeTool(binDir, "adb", "echo 'UNOWNED-SERIAL device'; echo adb-broken-secret >&2; exit 7");
+
+        const health = deviceLabBenchHealth(cwd);
+        const healthJson = JSON.stringify(health);
+
+        expect(health.backends.find((backend) => backend.backend === "android-device")).toEqual(expect.objectContaining({
+            status: "FAIL",
+            detail: "inventory command failed with status 7",
+        }));
+        expect(healthJson).not.toContain("UNOWNED-SERIAL");
+        expect(healthJson).not.toContain("adb-broken-secret");
+        const doctor = formatDevicesDoctor(cwd);
+        expect(doctor).toContain("android-device: FAIL - inventory command failed with status 7");
+        expect(doctor).not.toContain("UNOWNED-SERIAL");
+        expect(doctor).not.toContain("adb-broken-secret");
+        expect(readFileSync(androidDeviceFile, "utf-8")).toBe(before);
     });
 });

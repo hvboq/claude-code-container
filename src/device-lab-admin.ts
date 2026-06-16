@@ -22,6 +22,25 @@ type SmokeResult = { backend: string; status: "PASS" | "SKIP" | "FAIL"; detail: 
 type CleanupDeviceResult = { id: string; backend: string; previousStatus: string; status: "stopped" | "skipped" | "failed"; commands: CommandResult[] };
 type AdminBackendSnapshot = { stateKey: string; name: string; devices: DeviceRecord[] };
 type AdminOwnerSnapshot = { ownerId: string; backends: AdminBackendSnapshot[] };
+type PhysicalLeaseRecord = Record<string, unknown> & { ownerId?: string; deviceId?: string; hardwareId?: string; expiresAt?: string };
+type BenchDeviceStatus = "healthy" | "lease-ok" | "missing-hardware-id" | "missing-lease" | "expired-lease" | "foreign-lease" | "device-mismatch" | "inventory-missing";
+type BenchDeviceCheck = {
+    deviceId: string;
+    name: string;
+    status: BenchDeviceStatus;
+    detail: string;
+    hardwareId: string | null;
+    inventoryState: "present" | "missing" | "unknown";
+    expiresAt?: string;
+};
+type BenchBackendHealth = {
+    backend: "android-device" | "ios-device";
+    status: "PASS" | "SKIP" | "FAIL";
+    detail: string;
+    command: { command: string; status: number | null } | null;
+    devices: BenchDeviceCheck[];
+};
+export type DeviceLabBenchHealth = { ownerId: string; backends: BenchBackendHealth[] };
 
 export function deviceLabOwnerIdentity(cwd = process.cwd(), profile?: string): { ownerId: string; basis: string } {
     const projectPath = cwd || "/project";
@@ -45,6 +64,19 @@ function ownersRoot(): string {
 
 function physicalLeaseLockFile(stateKey: string, hardwareId: string): string {
     return join(homedir(), ".ccc/devices/physical-leases", stateKey, "locks", `${encodeURIComponent(hardwareId)}.json`);
+}
+
+function readPhysicalLeaseLock(stateKey: string, hardwareId: string): PhysicalLeaseRecord | null {
+    try {
+        return JSON.parse(readFileSync(physicalLeaseLockFile(stateKey, hardwareId), "utf-8")) as PhysicalLeaseRecord;
+    } catch {
+        return null;
+    }
+}
+
+function leaseExpired(lease: PhysicalLeaseRecord | null, nowMs = Date.now()): boolean {
+    if (!lease?.expiresAt || Number.isNaN(Date.parse(lease.expiresAt))) return false;
+    return Date.parse(lease.expiresAt) <= nowMs;
 }
 
 function allOwnerIds(): string[] {
@@ -163,6 +195,66 @@ export function deviceLabSmoke(cwd = process.cwd(), timeoutMs = 5000, profile?: 
     }
 
     return { ownerId, results };
+}
+
+function benchInventory(stateKey: "android-device" | "ios-device", timeoutMs: number): { status: "PASS" | "SKIP" | "FAIL"; detail: string; command: CommandResult | null } {
+    if (stateKey === "android-device") {
+        const adb = commandPath("adb");
+        if (!adb) return { status: "SKIP", detail: "missing adb", command: null };
+        const command = smokeCommand(adb, ["devices", "-l"], timeoutMs);
+        if (command.status !== 0) return { status: "FAIL", detail: `inventory command failed with status ${command.status ?? "unknown"}`, command };
+        return { status: "PASS", detail: "adb physical-device inventory responded", command };
+    }
+    const xcrun = commandPath("xcrun");
+    if (!xcrun) return { status: "SKIP", detail: "missing xcrun", command: null };
+    const command = smokeCommand(xcrun, ["xctrace", "list", "devices"], timeoutMs);
+    if (command.status !== 0) return { status: "FAIL", detail: `inventory command failed with status ${command.status ?? "unknown"}`, command };
+    return { status: "PASS", detail: "xcrun physical-device inventory responded", command };
+}
+
+function inventoryContains(command: CommandResult | null, hardwareId: string): "present" | "missing" | "unknown" {
+    if (!command || command.status !== 0) return "unknown";
+    const output = `${command.stdout || ""}\n${command.stderr || ""}`;
+    const tokens: string[] = output.match(/[A-Za-z0-9._:-]+/g) || [];
+    return tokens.includes(hardwareId) ? "present" : "missing";
+}
+
+function benchDeviceCheck(ownerId: string, backend: Backend, device: DeviceRecord, command: CommandResult | null): BenchDeviceCheck {
+    const deviceId = device.id || "(unknown)";
+    const name = typeof device.name === "string" ? device.name : deviceId;
+    const hardwareId = hardwareIdForPhysicalDevice(backend, device);
+    if (!hardwareId) {
+        return { deviceId, name, hardwareId: null, status: "missing-hardware-id", detail: "attached physical device record has no serial/UDID", inventoryState: "unknown" };
+    }
+    const lease = readPhysicalLeaseLock(backend.stateKey, hardwareId);
+    const inventoryState = inventoryContains(command, hardwareId);
+    if (!lease) return { deviceId, name, hardwareId, status: "missing-lease", detail: "physical lease lock is missing", inventoryState };
+    if (lease.ownerId !== ownerId) return { deviceId, name, hardwareId, status: "foreign-lease", detail: "lease belongs to another owner", inventoryState };
+    if (lease.deviceId && lease.deviceId !== deviceId) return { deviceId, name, hardwareId, status: "device-mismatch", detail: "lease is bound to a different device id", inventoryState };
+    if (leaseExpired(lease)) return { deviceId, name, hardwareId, status: "expired-lease", detail: `lease expired at ${lease.expiresAt}`, inventoryState, expiresAt: lease.expiresAt };
+    if (inventoryState === "missing") return { deviceId, name, hardwareId, status: "inventory-missing", detail: "host inventory did not list the attached hardware id", inventoryState };
+    if (inventoryState === "unknown") return { deviceId, name, hardwareId, status: "lease-ok", detail: "lease is current; inventory unavailable", inventoryState };
+    return { deviceId, name, hardwareId, status: "healthy", detail: "lease is current and host inventory lists the device", inventoryState };
+}
+
+export function deviceLabBenchHealth(cwd = process.cwd(), profile?: string, timeoutMs = 5000): DeviceLabBenchHealth {
+    const ownerId = deviceLabOwnerId(cwd, profile);
+    const backends = DEVICE_BACKENDS
+        .filter((backend): backend is Extract<Backend, { stateKey: "android-device" | "ios-device" }> => backend.stateKey === "android-device" || backend.stateKey === "ios-device")
+        .map((backend) => {
+            const inventory = benchInventory(backend.stateKey, timeoutMs);
+            const devices = readDevices(ownerId, backend.stateKey)
+                .filter((device) => device.physical === true && device.status === "attached")
+                .map((device) => benchDeviceCheck(ownerId, backend, device, inventory.command));
+            return {
+                backend: backend.stateKey,
+                status: inventory.status,
+                detail: inventory.detail,
+                command: inventory.command ? { command: inventory.command.command, status: inventory.command.status } : null,
+                devices,
+            };
+        });
+    return { ownerId, backends };
 }
 
 function killPid(value: unknown): boolean {
@@ -636,6 +728,7 @@ export function formatDevicesBackends(cwd = process.cwd(), profile?: string): st
 
 export function formatDevicesDoctor(cwd = process.cwd(), profile?: string): string {
     const snapshot = deviceLabSnapshot(cwd, profile);
+    const bench = deviceLabBenchHealth(cwd, profile);
     const lines = [
         "=== CCC Devices Doctor ===",
         "",
@@ -650,6 +743,19 @@ export function formatDevicesDoctor(cwd = process.cwd(), profile?: string): stri
             lines.push(`${backend.name}: ok`);
         } else {
             lines.push(`${backend.name}: missing ${backend.missing.join(", ")}`);
+        }
+    }
+    lines.push("");
+    lines.push("Lab bench health:");
+    for (const backend of bench.backends) {
+        lines.push(`${backend.backend}: ${backend.status} - ${backend.detail}`);
+        if (backend.devices.length === 0) {
+            lines.push("  (no current-owner attached physical devices)");
+            continue;
+        }
+        for (const device of backend.devices) {
+            const hardware = device.hardwareId ? ` hardware=${device.hardwareId}` : "";
+            lines.push(`  ${device.deviceId}: ${device.status}${hardware} inventory=${device.inventoryState} - ${device.detail}`);
         }
     }
     return `${lines.join("\n")}\n`;
