@@ -276,6 +276,12 @@ Lab-runner container profile status:
   return explicit unavailable diagnostics unless a provider injects a bounded
   guest transport runner. Richer guest-agent command execution and real SSH/agent
   channel provisioning remain provider-specific follow-up work.
+- `npm run smoke:lab-mcp` runs a fake-provider lab-mcp smoke job for CI and
+  local automation. It uses temporary lab state plus injected fake QEMU and guest
+  transport runners to exercise provider status, image import, lab creation,
+  disk materialization, start, readiness, guest push/pull, snapshot, stop, and
+  delete without requiring KVM, real QEMU, SSH, or host virtualization tools.
+  This complements, but does not replace, opt-in real provider smoke jobs.
 
 Provider direction should stay simple: from the agent's perspective there is
 one lab MCP and one lab abstraction. The default provider is a host-level or
@@ -1567,9 +1573,10 @@ Required hardening before treating the design as production-ready:
   session/readiness records, base image catalog import/register flows, and
   qemu-img overlay materialization are implemented. A bounded guest transport
   contract for push/pull is implemented with provider-injected runner hooks and
-  safe unavailable diagnostics by default. Remaining work is richer guest-agent
-  readiness probes, real provider-specific guest transport implementations, and
-  CI/provider-specific smoke jobs.
+  safe unavailable diagnostics by default. A fake-provider lab-mcp smoke job is
+  implemented for CI contract coverage without real VM prerequisites. Remaining
+  work is richer guest-agent readiness probes, real provider-specific guest
+  transport implementations, and opt-in real provider smoke jobs.
 - Owner identity hardening is implemented: host CLI and in-container MCP now
   share a canonical profile/worktree-aware owner basis, with tests covering
   profile separation, worktree separation, broker CLI routing, and MCP context

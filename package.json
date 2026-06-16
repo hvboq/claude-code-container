@@ -32,6 +32,7 @@
     "build:device-lab-mcp": "node node_modules/esbuild-wasm/bin/esbuild device-lab-mcp/server.mjs --bundle --platform=node --format=esm --outfile=dist/device-lab-mcp/server.mjs --banner:js=\"// device-lab-mcp-version: 1\"",
     "build:lab-mcp": "node node_modules/esbuild-wasm/bin/esbuild lab-mcp/server.mjs --bundle --platform=node --format=esm --outfile=dist/lab-mcp/server.mjs --banner:js=\"// lab-mcp-version: 1\"",
     "test": "vitest run",
+    "smoke:lab-mcp": "node lab-mcp/src/smoke.mjs",
     "test:watch": "vitest",
     "lint": "eslint src/",
     "install:global": "node scripts/install.js",
