@@ -2,7 +2,7 @@ import { createHash } from "crypto";
 import { spawn, spawnSync } from "child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "fs";
 import { hostname } from "os";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "path";
 
 export const DEFAULT_LAB_STATE_DIR = "/home/ccc/.ccc/labs";
 export const PROVIDER_NAME = "container-qemu";
@@ -12,6 +12,7 @@ const DEFAULT_FILE_POLICY = {
     maxTotalBytes: 256 * 1024 * 1024,
 };
 const SECRET_FILE_RE = /^(?:\.env(?:\..*)?|\.npmrc|\.pypirc|\.netrc|id_rsa|id_dsa|id_ecdsa|id_ed25519|.*\.(?:pem|key|p12|pfx))$/i;
+const SUPPORTED_IMAGE_FORMATS = new Set(["qcow2", "raw"]);
 
 function nowIso(options = {}) {
     return options.now || new Date().toISOString();
@@ -31,7 +32,7 @@ export function slug(value) {
 }
 
 function validId(value) {
-    return typeof value === "string" && value.length > 0 && value.length <= 128 && /^[a-zA-Z0-9._-]+$/.test(value);
+    return typeof value === "string" && value.length > 0 && value.length <= 128 && value !== "." && value !== ".." && /^[a-zA-Z0-9._-]+$/.test(value);
 }
 
 function commandPath(command, env = process.env) {
@@ -60,6 +61,14 @@ function metadataPath(ctx, labId) {
     return join(ownerLabDir(ctx, labId), "lab.json");
 }
 
+function ownerImageDir(ctx, imageId) {
+    return join(ctx.ownerRoot, "images", imageId);
+}
+
+function imageMetadataPath(ctx, imageId) {
+    return join(ownerImageDir(ctx, imageId), "image.json");
+}
+
 function readJson(file) {
     return JSON.parse(readFileSync(file, "utf8"));
 }
@@ -69,11 +78,23 @@ function writeLab(ctx, lab) {
     writeFileSync(metadataPath(ctx, lab.id), `${JSON.stringify(lab, null, 2)}\n`, { mode: 0o600 });
 }
 
+function writeImage(ctx, image) {
+    mkdirSync(ownerImageDir(ctx, image.id), { recursive: true });
+    writeFileSync(imageMetadataPath(ctx, image.id), `${JSON.stringify(image, null, 2)}\n`, { mode: 0o600 });
+}
+
 function readLab(ctx, labId) {
     if (!validId(labId)) return { ok: false, error: "invalid-lab-id" };
     const file = metadataPath(ctx, labId);
     if (!existsSync(file)) return { ok: false, error: "lab-not-found", labId };
     return { ok: true, lab: readJson(file) };
+}
+
+function readImage(ctx, imageId) {
+    if (!validId(imageId)) return { ok: false, error: "invalid-image-id" };
+    const file = imageMetadataPath(ctx, imageId);
+    if (!existsSync(file)) return { ok: false, error: "base-image-not-found", imageId };
+    return { ok: true, image: readJson(file) };
 }
 
 function boundedPath(ctx, value, label) {
@@ -94,8 +115,67 @@ function boundedUserPath(value, label) {
     return { ok: true, path: value };
 }
 
+function inferImageFormat(args = {}, sourcePath = "") {
+    const lowerPath = String(sourcePath).toLowerCase();
+    const format = args.format
+        ? String(args.format).toLowerCase()
+        : lowerPath.endsWith(".qcow2") ? "qcow2"
+            : lowerPath.endsWith(".raw") ? "raw"
+                : null;
+    if (!SUPPORTED_IMAGE_FORMATS.has(format)) return null;
+    return format;
+}
+
 function pathInsideAny(roots, candidate) {
     return roots.some((root) => inside(root, candidate));
+}
+
+function ownerScopedSourceAllowed(ctx, candidate) {
+    const ownersRoot = join(ctx.stateRoot, "owners");
+    return !inside(ownersRoot, candidate) || inside(ctx.ownerRoot, candidate);
+}
+
+function rejectSymlinkAncestors(root, candidate, label) {
+    const rootAbs = resolve(root);
+    const candidateAbs = resolve(candidate);
+    const rel = relative(rootAbs, candidateAbs);
+    if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return { ok: false, error: `${label}-outside-lab-state-root` };
+    const parts = rel.split(sep).filter(Boolean);
+    let current = rootAbs;
+    for (const part of parts.slice(0, -1)) {
+        current = join(current, part);
+        let stat;
+        try {
+            stat = lstatSync(current);
+        } catch (error) {
+            if (["ENOENT", "ENOTDIR"].includes(error?.code)) return { ok: false, error: `${label}-not-found`, sourcePath: candidateAbs };
+            throw error;
+        }
+        if (stat.isSymbolicLink()) return { ok: false, error: `${label}-symlink-ancestor-rejected`, sourcePath: candidateAbs, ancestorPath: current };
+        if (!stat.isDirectory()) return { ok: false, error: `${label}-ancestor-not-directory`, sourcePath: candidateAbs, ancestorPath: current };
+    }
+    return { ok: true };
+}
+
+function validateImageSource(ctx, sourcePath, formatArgs = {}, label = "source-image") {
+    const source = boundedPath(ctx, sourcePath, label);
+    if (!source.ok) return source;
+    if (!source.path) return { ok: false, error: `${label}-not-found`, sourcePath: source.path };
+    if (!ownerScopedSourceAllowed(ctx, source.path)) return { ok: false, error: `${label}-outside-owner-scope`, sourcePath: source.path };
+    const ancestors = rejectSymlinkAncestors(ctx.stateRoot, source.path, label);
+    if (!ancestors.ok) return ancestors;
+    let sourceStat;
+    try {
+        sourceStat = lstatSync(source.path);
+    } catch (error) {
+        if (["ENOENT", "ENOTDIR"].includes(error?.code)) return { ok: false, error: `${label}-not-found`, sourcePath: source.path };
+        throw error;
+    }
+    if (sourceStat.isSymbolicLink()) return { ok: false, error: `${label}-symlink-rejected`, sourcePath: source.path };
+    if (!sourceStat.isFile()) return { ok: false, error: `${label}-not-file`, sourcePath: source.path };
+    const format = inferImageFormat(formatArgs, source.path);
+    if (!format) return { ok: false, error: "unsupported-image-format", format: formatArgs.format };
+    return { ok: true, path: source.path, stat: sourceStat, format };
 }
 
 function normalizePolicy(args = {}) {
@@ -245,6 +325,67 @@ export function listLabs(options = {}) {
     return { ok: true, ownerId: ctx.owner, labs };
 }
 
+export function listImages(options = {}) {
+    const ctx = context(options);
+    const imagesRoot = join(ctx.ownerRoot, "images");
+    if (!existsSync(imagesRoot)) return { ok: true, ownerId: ctx.owner, images: [] };
+    const images = readdirSync(imagesRoot, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => {
+            try {
+                return readJson(join(imagesRoot, entry.name, "image.json"));
+            } catch {
+                return null;
+            }
+        })
+        .filter(Boolean);
+    return { ok: true, ownerId: ctx.owner, images };
+}
+
+export function importImage(args = {}, options = {}) {
+    const ctx = context(options);
+    const name = String(args.name || "").trim();
+    const imageId = args.imageId ? String(args.imageId) : slug(name);
+    if (!name) return { ok: false, error: "missing-image-name" };
+    if (!validId(imageId)) return { ok: false, error: "invalid-image-id" };
+    if (existsSync(imageMetadataPath(ctx, imageId)) && args.force !== true) return { ok: false, error: "base-image-already-exists", imageId };
+    const source = validateImageSource(ctx, args.sourcePath, args, "source-image");
+    if (!source.ok) return source;
+    const sourceStat = source.stat;
+    const format = source.format;
+    const copy = args.copy !== false;
+    const imageDir = ownerImageDir(ctx, imageId);
+    const imagePath = copy ? join(imageDir, `base.${format}`) : source.path;
+    if (copy) {
+        mkdirSync(imageDir, { recursive: true });
+        copyFileSync(source.path, imagePath);
+    }
+    const timestamp = nowIso(options);
+    const image = {
+        id: imageId,
+        name,
+        ownerId: ctx.owner,
+        provider: PROVIDER_NAME,
+        format,
+        path: imagePath,
+        sourcePath: source.path,
+        copied: copy,
+        sizeBytes: sourceStat.size,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+    };
+    writeImage(ctx, image);
+    return { ok: true, ownerId: ctx.owner, image };
+}
+
+function resolveBaseImage(ctx, imageId) {
+    const loaded = readImage(ctx, imageId);
+    if (!loaded.ok) return loaded;
+    const source = validateImageSource(ctx, loaded.image.path, { format: loaded.image.format }, "base-image");
+    if (!source.ok) return source;
+    return { ok: true, image: { ...loaded.image, path: source.path, format: source.format, sizeBytes: source.stat.size } };
+}
+
 export function createLab(args = {}, options = {}) {
     const ctx = context(options);
     const name = String(args.name || "").trim();
@@ -253,7 +394,10 @@ export function createLab(args = {}, options = {}) {
     if (!validId(labId)) return { ok: false, error: "invalid-lab-id" };
     const labDir = ownerLabDir(ctx, labId);
     if (existsSync(metadataPath(ctx, labId)) && args.force !== true) return { ok: false, error: "lab-already-exists", labId };
-    const source = boundedPath(ctx, args.sourceImage, "source-image");
+    if (args.baseImageId && args.sourceImage) return { ok: false, error: "ambiguous-source-image" };
+    const baseImage = args.baseImageId ? resolveBaseImage(ctx, String(args.baseImageId)) : null;
+    if (baseImage && !baseImage.ok) return baseImage;
+    const source = baseImage ? { ok: true, path: baseImage.image.path } : boundedPath(ctx, args.sourceImage, "source-image");
     if (!source.ok) return source;
     mkdirSync(join(labDir, "disks"), { recursive: true });
     mkdirSync(join(labDir, "snapshots"), { recursive: true });
@@ -272,8 +416,10 @@ export function createLab(args = {}, options = {}) {
             cpus: Number.isInteger(args.cpus) ? args.cpus : 2,
         },
         image: {
+            baseImageId: baseImage?.image?.id || null,
             sourceImage: source.path,
             diskImage: join(labDir, "disks", "root.qcow2"),
+            format: baseImage?.image?.format || inferImageFormat({}, source.path || "") || "qcow2",
         },
         paths: {
             labDir,
@@ -768,6 +914,8 @@ export function exportArtifacts(args = {}, options = {}) {
 export function handleLabTool(name, args = {}, options = {}) {
     if (name === "lab_status") return { ...labProviderStatus(options), labs: listLabs(options).labs };
     if (name === "lab_list") return listLabs(options);
+    if (name === "lab_image_list") return listImages(options);
+    if (name === "lab_image_import") return importImage(args, options);
     if (name === "lab_create") return createLab(args, options);
     if (name === "lab_start") return startLab(args, options);
     if (name === "lab_reboot") return rebootLab(args, options);

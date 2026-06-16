@@ -6,11 +6,14 @@ const FILE_POLICY = {
     maxFileBytes: { type: "number", minimum: 1, maximum: 16777216 },
     maxTotalBytes: { type: "number", minimum: 1, maximum: 268435456 },
 };
+const IMAGE_FORMAT = { type: "string", enum: ["qcow2", "raw"] };
 
 export const TOOLS = [
     { name: "lab_status", description: "Inspect lab-mcp provider readiness and owner-scoped lab state", inputSchema: { type: "object", properties: {}, required: [] } },
     { name: "lab_list", description: "List owner-scoped named labs without starting VMs", inputSchema: { type: "object", properties: {}, required: [] } },
-    { name: "lab_create", description: "Create owner-scoped container-QEMU lab metadata in the lab-runner state root", inputSchema: { type: "object", properties: { name: LAB_NAME, labId: LAB_ID, sourceImage: { type: "string" }, memoryMb: { type: "number", minimum: 128, maximum: 131072 }, cpus: { type: "number", minimum: 1, maximum: 128 }, force: { type: "boolean" } }, required: ["name"] } },
+    { name: "lab_image_list", description: "List owner-scoped base images from the lab state catalog", inputSchema: { type: "object", properties: {}, required: [] } },
+    { name: "lab_image_import", description: "Import or register an owner-scoped base image already present inside lab state", inputSchema: { type: "object", properties: { name: LAB_NAME, imageId: LAB_ID, sourcePath: PATH_VALUE, format: IMAGE_FORMAT, copy: { type: "boolean" }, force: { type: "boolean" } }, required: ["name", "sourcePath"] } },
+    { name: "lab_create", description: "Create owner-scoped container-QEMU lab metadata in the lab-runner state root", inputSchema: { type: "object", properties: { name: LAB_NAME, labId: LAB_ID, sourceImage: { type: "string" }, baseImageId: LAB_ID, memoryMb: { type: "number", minimum: 128, maximum: 131072 }, cpus: { type: "number", minimum: 1, maximum: 128 }, force: { type: "boolean" } }, required: ["name"] } },
     { name: "lab_start", description: "Start or plan a named lab VM lazily through the container-QEMU provider", inputSchema: { type: "object", properties: { labId: LAB_ID, dryRun: { type: "boolean" } }, required: ["labId"] } },
     { name: "lab_reboot", description: "Reboot an owner-scoped lab through the existing stop/start provider gates", inputSchema: { type: "object", properties: { labId: LAB_ID, force: { type: "boolean" }, startIfStopped: { type: "boolean" } }, required: ["labId"] } },
     { name: "lab_stop", description: "Stop a running owner-scoped lab VM while preserving named lab state", inputSchema: { type: "object", properties: { labId: LAB_ID, force: { type: "boolean" } }, required: ["labId"] } },

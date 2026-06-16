@@ -253,10 +253,12 @@ Lab-runner container profile status:
   receiving KVM or host-control privileges.
 - The initial container-QEMU provider stores owner-scoped named lab metadata
   under `/home/ccc/.ccc/labs` or `CCC_LAB_STATE_DIR`, supports `lab_status`,
-  `lab_list`, `lab_create`, `lab_start`, `lab_stop`, `lab_delete`, and qemu-img
-  snapshot create/restore/delete operations, and constrains image/disk paths to
-  the lab state root. Actual OS image download/provisioning remains out of
-  scope; users or CI should place base images inside the lab state volume.
+  `lab_list`, `lab_image_list`, `lab_image_import`, `lab_create`, `lab_start`,
+  `lab_stop`, `lab_delete`, and qemu-img snapshot create/restore/delete
+  operations, and constrains image/disk paths to the lab state root. The base
+  image catalog can copy/register images that already exist inside the lab state
+  volume and create labs from `baseImageId`. Actual OS image download remains
+  out of scope; users or CI should place base images inside the lab state volume.
 - `lab_sync_workspace` and `lab_export_artifacts` are implemented as bounded
   lab-state file transfer primitives. They copy through owner-scoped lab state
   paths only, reject path traversal and out-of-root destinations, preflight the
@@ -1553,9 +1555,10 @@ Required hardening before treating the design as production-ready:
 - Container-native VM lab provider baseline is implemented behind the `lab-mcp`
   provider contract and `lab-runner` profile. Bounded local lab-state workspace
   sync, artifact export policy, reboot, target listing, and baseline metadata
-  session/readiness records are implemented. Remaining work is richer
-  guest-agent readiness probes, bounded in-guest workspace/artifact transport,
-  base-image provisioning, and CI/provider-specific smoke jobs.
+  session/readiness records, and base image catalog import/register flows are
+  implemented. Remaining work is richer guest-agent readiness probes, bounded
+  in-guest workspace/artifact transport, qemu-img overlay materialization, and
+  CI/provider-specific smoke jobs.
 - Owner identity hardening is implemented: host CLI and in-container MCP now
   share a canonical profile/worktree-aware owner basis, with tests covering
   profile separation, worktree separation, broker CLI routing, and MCP context

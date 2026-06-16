@@ -1,6 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { mkdirSync, mkdtempSync, rmSync } from "fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -42,6 +42,8 @@ describe("lab-mcp foundation", () => {
         expect(names).toEqual(expect.arrayContaining([
             "lab_status",
             "lab_list",
+            "lab_image_list",
+            "lab_image_import",
             "lab_create",
             "lab_start",
             "lab_reboot",
@@ -109,6 +111,41 @@ describe("lab-mcp foundation", () => {
             ok: false,
             error: "lab-not-running",
             readiness: expect.objectContaining({ state: "stopped" }),
+        }));
+    });
+
+    it("imports base images and creates labs from image catalog ids over MCP", { timeout: TIMEOUT }, async () => {
+        mkdirSync(join(stateRoot, "incoming"), { recursive: true });
+        writeFileSync(join(stateRoot, "incoming", "mcp-base.qcow2"), "mcp-base");
+
+        const imported = await client.callTool({
+            name: "lab_image_import",
+            arguments: { name: "MCP Base", sourcePath: "incoming/mcp-base.qcow2" },
+        });
+        const importedPayload = JSON.parse(((imported.content as Array<{ text?: string }>)[0].text ?? "{}"));
+        expect(importedPayload).toEqual(expect.objectContaining({
+            ok: true,
+            image: expect.objectContaining({ id: "mcp-base", copied: true, format: "qcow2" }),
+        }));
+
+        const listed = await client.callTool({ name: "lab_image_list", arguments: {} });
+        const listedPayload = JSON.parse(((listed.content as Array<{ text?: string }>)[0].text ?? "{}"));
+        expect(listedPayload).toEqual(expect.objectContaining({
+            ok: true,
+            images: expect.arrayContaining([expect.objectContaining({ id: "mcp-base" })]),
+        }));
+
+        const created = await client.callTool({
+            name: "lab_create",
+            arguments: { name: "MCP Image Lab", baseImageId: "mcp-base" },
+        });
+        const createdPayload = JSON.parse(((created.content as Array<{ text?: string }>)[0].text ?? "{}"));
+        expect(createdPayload).toEqual(expect.objectContaining({
+            ok: true,
+            lab: expect.objectContaining({
+                id: "mcp-image-lab",
+                image: expect.objectContaining({ baseImageId: "mcp-base" }),
+            }),
         }));
     });
 });

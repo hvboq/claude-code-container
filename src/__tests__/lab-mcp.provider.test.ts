@@ -5,7 +5,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
     createLab,
     exportArtifacts,
+    importImage,
     labProviderStatus,
+    listImages,
     listLabs,
     listTargets,
     openSession,
@@ -76,10 +78,188 @@ describe("lab-mcp container-QEMU provider", () => {
         expect(listed.labs.map((lab) => lab.id)).toEqual(["ubuntu-test"]);
     });
 
+    it("imports owner-scoped base images and creates labs from catalog ids", () => {
+        const root = tempRoot();
+        const env = { CCC_DEVICE_LAB_OWNER_BASIS: "ccc-images:/project/example" };
+        mkdirSync(join(root, "incoming"), { recursive: true });
+        writeFileSync(join(root, "incoming", "ubuntu.qcow2"), "base-image");
+
+        const imported = importImage({
+            name: "Ubuntu Base",
+            sourcePath: "incoming/ubuntu.qcow2",
+        }, {
+            env,
+            stateRoot: root,
+            now: "2026-06-16T04:00:00.000Z",
+        });
+
+        expect(imported).toEqual(expect.objectContaining({
+            ok: true,
+            image: expect.objectContaining({
+                id: "ubuntu-base",
+                format: "qcow2",
+                copied: true,
+                sizeBytes: 10,
+            }),
+        }));
+        expect(imported.image.path).toBe(join(root, "owners", ownerId(env), "images", "ubuntu-base", "base.qcow2"));
+        expect(readFileSync(imported.image.path, "utf8")).toBe("base-image");
+        expect(listImages({ env, stateRoot: root }).images).toEqual([
+            expect.objectContaining({ id: "ubuntu-base", path: imported.image.path }),
+        ]);
+
+        const lab = createLab({ name: "From Base", baseImageId: "ubuntu-base" }, { env, stateRoot: root });
+        expect(lab).toEqual(expect.objectContaining({
+            ok: true,
+            lab: expect.objectContaining({
+                id: "from-base",
+                image: expect.objectContaining({
+                    baseImageId: "ubuntu-base",
+                    sourceImage: imported.image.path,
+                    format: "qcow2",
+                }),
+            }),
+        }));
+    });
+
+    it("registers in-state base images without copying and validates image sources", () => {
+        const root = tempRoot();
+        const env = { CCC_DEVICE_LAB_OWNER_BASIS: "ccc-image-policy:/project/example" };
+        mkdirSync(join(root, "incoming"), { recursive: true });
+        const raw = join(root, "incoming", "disk.raw");
+        writeFileSync(raw, "raw-image");
+
+        const registered = importImage({
+            name: "Raw Base",
+            imageId: "raw-base",
+            sourcePath: "incoming/disk.raw",
+            copy: false,
+        }, { env, stateRoot: root });
+        expect(registered).toEqual(expect.objectContaining({
+            ok: true,
+            image: expect.objectContaining({ id: "raw-base", path: raw, copied: false, format: "raw" }),
+        }));
+
+        expect(importImage({ name: "Outside", sourcePath: "/tmp/outside.qcow2" }, { env, stateRoot: root })).toEqual({
+            ok: false,
+            error: "source-image-outside-lab-state-root",
+        });
+        const otherEnv = { CCC_DEVICE_LAB_OWNER_BASIS: "ccc-other-owner:/project/example" };
+        const otherOwnerPath = join(root, "owners", ownerId(otherEnv), "images", "other.qcow2");
+        mkdirSync(join(root, "owners", ownerId(otherEnv), "images"), { recursive: true });
+        writeFileSync(otherOwnerPath, "other");
+        expect(importImage({ name: "Other Owner", sourcePath: otherOwnerPath }, { env, stateRoot: root })).toEqual({
+            ok: false,
+            error: "source-image-outside-owner-scope",
+            sourcePath: otherOwnerPath,
+        });
+        expect(importImage({ name: "Missing Parent", sourcePath: "missing/base.qcow2" }, { env, stateRoot: root })).toEqual(expect.objectContaining({
+            ok: false,
+            error: "source-image-not-found",
+        }));
+        writeFileSync(join(root, "incoming", "file-parent"), "not a directory");
+        expect(importImage({ name: "File Parent", sourcePath: "incoming/file-parent/base.qcow2" }, { env, stateRoot: root })).toEqual(expect.objectContaining({
+            ok: false,
+            error: "source-image-ancestor-not-directory",
+        }));
+        symlinkSync(raw, join(root, "incoming", "link.qcow2"));
+        expect(importImage({ name: "Link", sourcePath: "incoming/link.qcow2" }, { env, stateRoot: root })).toEqual(expect.objectContaining({
+            ok: false,
+            error: "source-image-symlink-rejected",
+        }));
+        const outsideDir = mkdtempSync(join(tmpdir(), "ccc-lab-outside-images-"));
+        roots.push(outsideDir);
+        writeFileSync(join(outsideDir, "parent-link.qcow2"), "outside");
+        symlinkSync(outsideDir, join(root, "incoming", "outside-link"));
+        expect(importImage({ name: "Parent Link", sourcePath: "incoming/outside-link/parent-link.qcow2" }, { env, stateRoot: root })).toEqual(expect.objectContaining({
+            ok: false,
+            error: "source-image-symlink-ancestor-rejected",
+        }));
+        mkdirSync(join(root, "incoming", "dir.qcow2"));
+        expect(importImage({ name: "Directory", sourcePath: "incoming/dir.qcow2" }, { env, stateRoot: root })).toEqual(expect.objectContaining({
+            ok: false,
+            error: "source-image-not-file",
+        }));
+        expect(importImage({ name: "Bad Format", sourcePath: "incoming/disk.raw", format: "vmdk" }, { env, stateRoot: root })).toEqual({
+            ok: false,
+            error: "unsupported-image-format",
+            format: "vmdk",
+        });
+        writeFileSync(join(root, "incoming", "disk.vmdk"), "vmdk");
+        expect(importImage({ name: "Implicit Bad Format", sourcePath: "incoming/disk.vmdk" }, { env, stateRoot: root })).toEqual({
+            ok: false,
+            error: "unsupported-image-format",
+            format: undefined,
+        });
+        expect(importImage({ name: "Raw Base", imageId: "raw-base", sourcePath: "incoming/disk.raw" }, { env, stateRoot: root })).toEqual({
+            ok: false,
+            error: "base-image-already-exists",
+            imageId: "raw-base",
+        });
+        expect(importImage({ name: "Dot Dot", imageId: "..", sourcePath: "incoming/disk.raw" }, { env, stateRoot: root })).toEqual({
+            ok: false,
+            error: "invalid-image-id",
+        });
+    });
+
     it("rejects source images outside the lab state root", () => {
         const root = tempRoot();
         const result = createLab({ name: "Bad Image", sourceImage: "/tmp/base.qcow2" }, { env: {}, stateRoot: root });
         expect(result).toEqual({ ok: false, error: "source-image-outside-lab-state-root" });
+    });
+
+    it("rejects missing base image ids and ambiguous lab image sources", () => {
+        const root = tempRoot();
+        const env = { CCC_DEVICE_LAB_OWNER_BASIS: "ccc-lab-image-policy:/project/example" };
+        expect(createLab({ name: "Missing Base", baseImageId: "missing" }, { env, stateRoot: root })).toEqual({
+            ok: false,
+            error: "base-image-not-found",
+            imageId: "missing",
+        });
+        expect(createLab({ name: "Ambiguous", baseImageId: "base", sourceImage: "images/base.qcow2" }, { env, stateRoot: root })).toEqual({
+            ok: false,
+            error: "ambiguous-source-image",
+        });
+        expect(createLab({ name: "Dot Dot Base", baseImageId: ".." }, { env, stateRoot: root })).toEqual({
+            ok: false,
+            error: "invalid-image-id",
+        });
+        expect(createLab({ name: "Dot Lab", labId: "." }, { env, stateRoot: root })).toEqual({
+            ok: false,
+            error: "invalid-lab-id",
+        });
+    });
+
+    it("revalidates catalog backing files before creating labs from base images", () => {
+        const root = tempRoot();
+        const env = { CCC_DEVICE_LAB_OWNER_BASIS: "ccc-image-revalidate:/project/example" };
+        mkdirSync(join(root, "incoming"), { recursive: true });
+        const source = join(root, "incoming", "base.qcow2");
+        writeFileSync(source, "base");
+        const imported = importImage({ name: "Base", sourcePath: "incoming/base.qcow2", copy: false }, { env, stateRoot: root });
+        expect(imported.ok).toBe(true);
+
+        rmSync(source);
+        symlinkSync("/tmp/outside.qcow2", source);
+        expect(createLab({ name: "From Stale Base", baseImageId: "base" }, { env, stateRoot: root })).toEqual(expect.objectContaining({
+            ok: false,
+            error: "base-image-symlink-rejected",
+        }));
+        rmSync(source);
+        rmSync(join(root, "incoming"), { recursive: true, force: true });
+        expect(createLab({ name: "From Missing Parent", baseImageId: "base" }, { env, stateRoot: root })).toEqual(expect.objectContaining({
+            ok: false,
+            error: "base-image-not-found",
+        }));
+        mkdirSync(join(root, "incoming"), { recursive: true });
+        writeFileSync(join(root, "incoming", "file-parent"), "not a directory");
+        const metadataPath = join(root, "owners", ownerId(env), "images", "base", "image.json");
+        const metadata = JSON.parse(readFileSync(metadataPath, "utf8"));
+        writeFileSync(metadataPath, `${JSON.stringify({ ...metadata, path: join(root, "incoming", "file-parent", "base.qcow2") }, null, 2)}\n`);
+        expect(createLab({ name: "From File Parent", baseImageId: "base" }, { env, stateRoot: root })).toEqual(expect.objectContaining({
+            ok: false,
+            error: "base-image-ancestor-not-directory",
+        }));
     });
 
     it("plans, starts, stops, and deletes a lab only when lab-runner is ready", () => {
