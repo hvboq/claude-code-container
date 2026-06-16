@@ -7,7 +7,10 @@ import {
     exportArtifacts,
     labProviderStatus,
     listLabs,
+    listTargets,
+    openSession,
     ownerId,
+    rebootLab,
     snapshotLab,
     syncWorkspace,
     startLab,
@@ -100,6 +103,7 @@ describe("lab-mcp container-QEMU provider", () => {
             command: "/usr/bin/qemu-system-x86_64",
             args: expect.arrayContaining(["-machine", "q35,accel=kvm:tcg"]),
         }));
+        expect(JSON.stringify(dryRun)).not.toContain("qemu-monitor.sock");
 
         const calls: unknown[] = [];
         const started = startLab({ labId: "ready-vm" }, {
@@ -115,6 +119,7 @@ describe("lab-mcp container-QEMU provider", () => {
         expect(started.ok).toBe(true);
         expect(started.lab.runtimeState).toBe("running");
         expect(started.lab.runtime.pid).toBe(4242);
+        expect(JSON.stringify(started)).not.toContain("qemu-monitor.sock");
         expect(calls).toHaveLength(1);
 
         const killed: number[] = [];
@@ -130,6 +135,230 @@ describe("lab-mcp container-QEMU provider", () => {
         const deleted = deleteLab({ labId: "ready-vm" }, { env, stateRoot: root });
         expect(deleted).toEqual(expect.objectContaining({ ok: true, labId: "ready-vm", deleted: true }));
         expect(listLabs({ env, stateRoot: root }).labs).toEqual([]);
+    });
+
+    it("sanitizes provider runner failure details before returning start errors", () => {
+        const root = tempRoot();
+        const env = {
+            CCC_DEVICE_LAB_OWNER_BASIS: "ccc-start-fail:/project/example",
+            CCC_LAB_RUNNER: "1",
+            CCC_LAB_RUNNER_STATUS: "ready",
+        };
+        const created = createLab({ name: "Start Failure VM" }, { env, stateRoot: root });
+        expect(created.ok).toBe(true);
+
+        const failed = startLab({ labId: "start-failure-vm" }, {
+            env,
+            stateRoot: root,
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: (_command: string, args: string[]) => ({ ok: false, args, stderr: "boom" }),
+        });
+
+        expect(failed).toEqual(expect.objectContaining({
+            ok: false,
+            error: "lab-start-failed",
+            result: expect.objectContaining({
+                args: expect.arrayContaining(["unix:<provider-internal-monitor>,server,nowait"]),
+            }),
+        }));
+        expect(JSON.stringify(failed)).not.toContain("qemu-monitor.sock");
+    });
+
+    it("lists targets without starting labs and records bounded sessions", () => {
+        const root = tempRoot();
+        const env = { CCC_DEVICE_LAB_OWNER_BASIS: "ccc-targets:/project/example" };
+        const created = createLab({ name: "Target VM" }, { env, stateRoot: root, now: "2026-06-16T00:00:00.000Z" });
+        expect(created.ok).toBe(true);
+
+        const targets = listTargets({}, { env, stateRoot: root });
+        expect(targets).toEqual(expect.objectContaining({
+            ok: true,
+            targets: [expect.objectContaining({
+                id: "target-vm:vm",
+                labId: "target-vm",
+                targetKind: "lab-vm",
+                runtimeState: "stopped",
+                readiness: "stopped",
+                attachable: false,
+                sessionHints: {
+                    monitor: "start-lab-before-opening-monitor-session",
+                    metadata: "available",
+                },
+            })],
+        }));
+        expect(listLabs({ env, stateRoot: root }).labs[0].runtimeState).toBe("stopped");
+
+        const session = openSession({ labId: "target-vm", sessionId: "session-one", sessionType: "metadata" }, {
+            env,
+            stateRoot: root,
+            now: "2026-06-16T00:05:00.000Z",
+        });
+        expect(session).toEqual(expect.objectContaining({
+            ok: true,
+            session: expect.objectContaining({
+                id: "session-one",
+                labId: "target-vm",
+                targetKind: "lab-vm",
+                state: "unavailable",
+                authority: "lab-mcp-metadata",
+                attach: expect.objectContaining({ kind: "metadata", available: true }),
+            }),
+        }));
+        expect(listLabs({ env, stateRoot: root }).labs[0].sessions).toEqual([
+            expect.objectContaining({ id: "session-one", state: "unavailable" }),
+        ]);
+    });
+
+    it("opens monitor sessions for running labs without exposing host shell authority", () => {
+        const root = tempRoot();
+        const env = {
+            CCC_DEVICE_LAB_OWNER_BASIS: "ccc-session:/project/example",
+            CCC_LAB_RUNNER: "1",
+            CCC_LAB_RUNNER_STATUS: "ready",
+        };
+        const created = createLab({ name: "Session VM" }, { env, stateRoot: root });
+        expect(created.ok).toBe(true);
+        const started = startLab({ labId: "session-vm" }, {
+            env,
+            stateRoot: root,
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: () => ({ ok: true, pid: 7777 }),
+            now: "2026-06-16T01:00:00.000Z",
+        });
+        expect(started.ok).toBe(true);
+
+        const session = openSession({ labId: "session-vm", sessionId: "monitor-session" }, {
+            env,
+            stateRoot: root,
+            now: "2026-06-16T01:01:00.000Z",
+        });
+
+        expect(session).toEqual(expect.objectContaining({
+            ok: true,
+            target: expect.objectContaining({ attachable: true, readiness: "ready" }),
+            session: expect.objectContaining({
+                id: "monitor-session",
+                state: "open",
+                authority: "lab-mcp-metadata",
+                attach: expect.objectContaining({
+                    kind: "bounded-monitor-proxy-required",
+                    available: false,
+                    requestedTargetReady: true,
+                }),
+            }),
+        }));
+        expect(JSON.stringify(listTargets({ labId: "session-vm" }, { env, stateRoot: root }))).not.toContain("qemu-monitor.sock");
+        expect(JSON.stringify(session)).not.toContain("qemu-monitor.sock");
+    });
+
+    it("reboots running labs through stop/start gates and preserves named lab state", () => {
+        const root = tempRoot();
+        const env = {
+            CCC_DEVICE_LAB_OWNER_BASIS: "ccc-reboot:/project/example",
+            CCC_LAB_RUNNER: "1",
+            CCC_LAB_RUNNER_STATUS: "ready",
+        };
+        const created = createLab({ name: "Reboot VM" }, { env, stateRoot: root });
+        expect(created.ok).toBe(true);
+        const started = startLab({ labId: "reboot-vm" }, {
+            env,
+            stateRoot: root,
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: () => ({ ok: true, pid: 1111 }),
+            now: "2026-06-16T02:00:00.000Z",
+        });
+        expect(started.ok).toBe(true);
+
+        const killed: number[] = [];
+        const starts: number[] = [];
+        const rebooted = rebootLab({ labId: "reboot-vm" }, {
+            env,
+            stateRoot: root,
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            killProcess: (pid: number) => { killed.push(pid); },
+            commandRunner: () => {
+                starts.push(1);
+                return { ok: true, pid: 2222 };
+            },
+            now: "2026-06-16T02:05:00.000Z",
+        });
+
+        expect(rebooted.ok).toBe(true);
+        expect(killed).toEqual([1111]);
+        expect(starts).toEqual([1]);
+        expect(rebooted.lab).toEqual(expect.objectContaining({
+            id: "reboot-vm",
+            runtimeState: "running",
+            runtime: expect.objectContaining({ pid: 2222 }),
+        }));
+        expect(existsSync(join(root, "owners", ownerId(env), "labs", "reboot-vm", "lab.json"))).toBe(true);
+    });
+
+    it("requires explicit startIfStopped and provider readiness for stopped lab reboot", () => {
+        const root = tempRoot();
+        const env = {
+            CCC_DEVICE_LAB_OWNER_BASIS: "ccc-reboot-stopped:/project/example",
+            CCC_LAB_RUNNER: "1",
+            CCC_LAB_RUNNER_STATUS: "ready",
+        };
+        const created = createLab({ name: "Stopped Reboot VM" }, { env, stateRoot: root });
+        expect(created.ok).toBe(true);
+
+        expect(rebootLab({ labId: "stopped-reboot-vm" }, { env, stateRoot: root })).toEqual(expect.objectContaining({
+            ok: false,
+            error: "lab-not-running",
+        }));
+
+        const unsupported = rebootLab({ labId: "stopped-reboot-vm", startIfStopped: true }, {
+            env: { ...env, CCC_LAB_RUNNER_STATUS: "unsupported", CCC_LAB_RUNNER_UNSUPPORTED_REASON: "no kvm" },
+            stateRoot: root,
+        });
+        expect(unsupported).toEqual(expect.objectContaining({
+            ok: false,
+            error: "lab-provider-unsupported",
+            providerStatus: expect.objectContaining({ unsupportedReason: "no kvm" }),
+        }));
+    });
+
+    it("preflights provider readiness before stopping a running lab for reboot", () => {
+        const root = tempRoot();
+        const env = {
+            CCC_DEVICE_LAB_OWNER_BASIS: "ccc-reboot-preflight:/project/example",
+            CCC_LAB_RUNNER: "1",
+            CCC_LAB_RUNNER_STATUS: "ready",
+        };
+        const created = createLab({ name: "Preflight VM" }, { env, stateRoot: root });
+        expect(created.ok).toBe(true);
+        const started = startLab({ labId: "preflight-vm" }, {
+            env,
+            stateRoot: root,
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: () => ({ ok: true, pid: 3333 }),
+        });
+        expect(started.ok).toBe(true);
+
+        const killed: number[] = [];
+        const rebooted = rebootLab({ labId: "preflight-vm" }, {
+            env: { ...env, CCC_LAB_RUNNER_STATUS: "unsupported", CCC_LAB_RUNNER_UNSUPPORTED_REASON: "no kvm" },
+            stateRoot: root,
+            killProcess: (pid: number) => { killed.push(pid); },
+        });
+
+        expect(rebooted).toEqual(expect.objectContaining({
+            ok: false,
+            error: "lab-provider-unsupported",
+            lab: expect.objectContaining({ runtimeState: "running", runtime: expect.objectContaining({ pid: 3333 }) }),
+        }));
+        expect(killed).toEqual([]);
+        expect(listLabs({ env, stateRoot: root }).labs[0]).toEqual(expect.objectContaining({
+            runtimeState: "running",
+            runtime: expect.objectContaining({ pid: 3333 }),
+        }));
     });
 
     it("records snapshots and invokes qemu-img snapshot commands for existing disks", () => {

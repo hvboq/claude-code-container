@@ -229,7 +229,8 @@ export function listLabs(options = {}) {
                 return null;
             }
         })
-        .filter(Boolean);
+        .filter(Boolean)
+        .map((lab) => publicLab(lab));
     return { ok: true, ownerId: ctx.owner, labs };
 }
 
@@ -275,7 +276,7 @@ export function createLab(args = {}, options = {}) {
         fileOperations: [],
     };
     writeLab(ctx, lab);
-    return { ok: true, ownerId: ctx.owner, lab };
+    return { ok: true, ownerId: ctx.owner, lab: publicLab(lab) };
 }
 
 export function buildQemuArgs(lab) {
@@ -293,6 +294,80 @@ export function buildQemuArgs(lab) {
     return args;
 }
 
+function targetForLab(lab) {
+    const running = lab.runtimeState === "running";
+    return {
+        id: `${lab.id}:vm`,
+        labId: lab.id,
+        name: lab.name,
+        targetKind: "lab-vm",
+        provider: lab.provider || PROVIDER_NAME,
+        runtimeState: lab.runtimeState,
+        readiness: running ? "ready" : "stopped",
+        sessionState: running ? "attachable" : "unavailable",
+        attachable: running,
+        creatable: false,
+        runtime: publicRuntime(lab.runtime),
+        paths: {
+            workspaceDir: lab.paths.workspaceDir,
+            artifactsDir: lab.paths.artifactsDir,
+        },
+        sessionHints: {
+            monitor: running ? "bounded-monitor-proxy-required" : "start-lab-before-opening-monitor-session",
+            metadata: "available",
+        },
+    };
+}
+
+function publicRuntime(runtime) {
+    if (!runtime || typeof runtime !== "object") return null;
+    return {
+        pid: runtime.pid || null,
+        command: runtime.command || null,
+        startedAt: runtime.startedAt || null,
+    };
+}
+
+function publicLab(lab) {
+    return {
+        ...lab,
+        runtime: publicRuntime(lab.runtime),
+    };
+}
+
+function publicQemuArgs(args) {
+    if (!Array.isArray(args)) return args;
+    return args.map((arg, index) => {
+        if (args[index - 1] === "-monitor") return "unix:<provider-internal-monitor>,server,nowait";
+        if (typeof arg === "string" && arg.includes("qemu-monitor.sock")) return arg.replace(/unix:[^,]+qemu-monitor\.sock/, "unix:<provider-internal-monitor>");
+        return arg;
+    });
+}
+
+function publicExecution(result) {
+    if (!result || typeof result !== "object") return result;
+    return {
+        ...result,
+        args: publicQemuArgs(result.args),
+    };
+}
+
+function sessionIdFor(args, timestamp) {
+    if (args.sessionId !== undefined) return validId(args.sessionId) ? String(args.sessionId) : null;
+    return `session-${timestamp.replace(/[^0-9A-Za-z._-]+/g, "-").replace(/-+$/g, "")}`;
+}
+
+function appendLabSession(ctx, lab, session) {
+    const sessions = Array.isArray(lab.sessions) ? lab.sessions : [];
+    const next = {
+        ...lab,
+        updatedAt: session.createdAt,
+        sessions: [...sessions.filter((entry) => entry.id !== session.id), session].slice(-50),
+    };
+    writeLab(ctx, next);
+    return next;
+}
+
 function defaultCommandRunner(command, args, runOptions) {
     const child = spawn(command, args, { cwd: runOptions.cwd, env: runOptions.env, detached: true, stdio: "ignore" });
     child.unref();
@@ -305,12 +380,12 @@ export function startLab(args = {}, options = {}) {
     if (!loaded.ok) return loaded;
     const status = labProviderStatus(options);
     const qemuArgs = buildQemuArgs(loaded.lab);
-    if (args.dryRun === true) return { ok: true, ownerId: ctx.owner, dryRun: true, lab: loaded.lab, command: status.qemu || "qemu-system-x86_64", args: qemuArgs, providerStatus: status };
+    if (args.dryRun === true) return { ok: true, ownerId: ctx.owner, dryRun: true, lab: publicLab(loaded.lab), command: status.qemu || "qemu-system-x86_64", args: publicQemuArgs(qemuArgs), providerStatus: status };
     if (!status.available) return { ok: false, error: "lab-provider-unsupported", providerStatus: status };
-    if (loaded.lab.runtimeState === "running") return { ok: true, ownerId: ctx.owner, lab: loaded.lab, reused: true };
+    if (loaded.lab.runtimeState === "running") return { ok: true, ownerId: ctx.owner, lab: publicLab(loaded.lab), reused: true };
     const runner = options.commandRunner || defaultCommandRunner;
     const started = runner(status.qemu, qemuArgs, { cwd: loaded.lab.paths.labDir, env: ctx.env });
-    if (!started?.ok) return { ok: false, error: "lab-start-failed", result: started };
+    if (!started?.ok) return { ok: false, error: "lab-start-failed", result: publicExecution(started) };
     const timestamp = nowIso(options);
     const lab = {
         ...loaded.lab,
@@ -319,7 +394,78 @@ export function startLab(args = {}, options = {}) {
         runtime: { pid: started.pid || null, command: status.qemu, args: qemuArgs, startedAt: timestamp },
     };
     writeLab(ctx, lab);
-    return { ok: true, ownerId: ctx.owner, lab, started };
+    return { ok: true, ownerId: ctx.owner, lab: publicLab(lab), started: publicExecution(started) };
+}
+
+export function rebootLab(args = {}, options = {}) {
+    const ctx = context(options);
+    const loaded = readLab(ctx, String(args.labId || ""));
+    if (!loaded.ok) return loaded;
+    if (loaded.lab.runtimeState !== "running" && args.startIfStopped !== true) {
+        return { ok: false, error: "lab-not-running", ownerId: ctx.owner, lab: publicLab(loaded.lab), hint: "pass startIfStopped=true to start a stopped lab through reboot" };
+    }
+    const status = labProviderStatus(options);
+    if (!status.available) return { ok: false, error: "lab-provider-unsupported", ownerId: ctx.owner, lab: publicLab(loaded.lab), providerStatus: status };
+    const stop = loaded.lab.runtimeState === "running"
+        ? stopLab({ labId: loaded.lab.id, force: args.force === true }, options)
+        : { ok: true, ownerId: ctx.owner, lab: publicLab(loaded.lab), stopped: false };
+    if (!stop.ok) return { ok: false, error: "lab-reboot-stop-failed", stop };
+    const start = startLab({ labId: loaded.lab.id }, options);
+    if (!start.ok) return { ok: false, error: "lab-reboot-start-failed", stop, start };
+    return { ok: true, ownerId: ctx.owner, lab: publicLab(start.lab), rebooted: true, stop, start };
+}
+
+export function listTargets(args = {}, options = {}) {
+    const ctx = context(options);
+    if (args.labId !== undefined) {
+        const loaded = readLab(ctx, String(args.labId || ""));
+        if (!loaded.ok) return loaded;
+        return { ok: true, ownerId: ctx.owner, targets: [targetForLab(loaded.lab)] };
+    }
+    return {
+        ok: true,
+        ownerId: ctx.owner,
+        targets: listLabs(options).labs.map((lab) => targetForLab(lab)),
+    };
+}
+
+export function openSession(args = {}, options = {}) {
+    const ctx = context(options);
+    const loaded = readLab(ctx, String(args.labId || ""));
+    if (!loaded.ok) return loaded;
+    const timestamp = nowIso(options);
+    const sessionId = sessionIdFor(args, timestamp);
+    if (!sessionId) return { ok: false, error: "invalid-session-id" };
+    const target = targetForLab(loaded.lab);
+    const targetId = args.targetId ? String(args.targetId) : target.id;
+    if (targetId !== target.id) return { ok: false, error: "target-not-found", targetId, labId: loaded.lab.id };
+    const sessionType = args.sessionType || "monitor";
+    if (!["monitor", "metadata"].includes(sessionType)) return { ok: false, error: "invalid-session-type" };
+    const session = {
+        id: sessionId,
+        labId: loaded.lab.id,
+        targetId,
+        targetKind: target.targetKind,
+        sessionType,
+        provider: loaded.lab.provider || PROVIDER_NAME,
+        state: target.attachable ? "open" : "unavailable",
+        createdAt: timestamp,
+        authority: "lab-mcp-metadata",
+        attach: sessionType === "monitor"
+            ? {
+                kind: "bounded-monitor-proxy-required",
+                available: false,
+                requestedTargetReady: target.attachable,
+                note: "Raw QEMU monitor sockets are provider-internal; future bounded monitor/session tooling must mediate monitor commands.",
+            }
+            : {
+                kind: "metadata",
+                available: true,
+                note: "Metadata-only session; no guest or host command channel is opened.",
+            },
+    };
+    const lab = appendLabSession(ctx, loaded.lab, session);
+    return { ok: true, ownerId: ctx.owner, lab: publicLab(lab), target, session };
 }
 
 export function stopLab(args = {}, options = {}) {
@@ -328,7 +474,7 @@ export function stopLab(args = {}, options = {}) {
     if (!loaded.ok) return loaded;
     const pid = loaded.lab.runtime?.pid;
     if (loaded.lab.runtimeState !== "running" || !pid) {
-        return { ok: true, ownerId: ctx.owner, lab: loaded.lab, stopped: false };
+        return { ok: true, ownerId: ctx.owner, lab: publicLab(loaded.lab), stopped: false };
     }
     const kill = options.killProcess || ((targetPid) => process.kill(targetPid, args.force ? "SIGKILL" : "SIGTERM"));
     try {
@@ -338,7 +484,7 @@ export function stopLab(args = {}, options = {}) {
     }
     const lab = { ...loaded.lab, runtimeState: "stopped", updatedAt: nowIso(options), runtime: null };
     writeLab(ctx, lab);
-    return { ok: true, ownerId: ctx.owner, lab, stopped: true };
+    return { ok: true, ownerId: ctx.owner, lab: publicLab(lab), stopped: true };
 }
 
 export function deleteLab(args = {}, options = {}) {
@@ -386,7 +532,7 @@ export function snapshotLab(action, args = {}, options = {}) {
         snapshots: nextSnapshots,
     };
     writeLab(ctx, lab);
-    return { ok: true, ownerId: ctx.owner, lab, snapshotName, action, disk };
+    return { ok: true, ownerId: ctx.owner, lab: publicLab(lab), snapshotName, action, disk };
 }
 
 export function syncWorkspace(args = {}, options = {}) {
@@ -416,7 +562,7 @@ export function syncWorkspace(args = {}, options = {}) {
         bytes: copied.bytes,
         completedAt,
     });
-    return { ok: true, ownerId: ctx.owner, lab, result: copied, policy };
+    return { ok: true, ownerId: ctx.owner, lab: publicLab(lab), result: copied, policy };
 }
 
 function resolveArtifactSource(lab, sourcePath) {
@@ -468,7 +614,7 @@ export function exportArtifacts(args = {}, options = {}) {
         bytes: copied.bytes,
         completedAt,
     });
-    return { ok: true, ownerId: ctx.owner, lab, result: copied, policy };
+    return { ok: true, ownerId: ctx.owner, lab: publicLab(lab), result: copied, policy };
 }
 
 export function handleLabTool(name, args = {}, options = {}) {
@@ -476,8 +622,11 @@ export function handleLabTool(name, args = {}, options = {}) {
     if (name === "lab_list") return listLabs(options);
     if (name === "lab_create") return createLab(args, options);
     if (name === "lab_start") return startLab(args, options);
+    if (name === "lab_reboot") return rebootLab(args, options);
     if (name === "lab_stop") return stopLab(args, options);
     if (name === "lab_delete") return deleteLab(args, options);
+    if (name === "lab_list_targets") return listTargets(args, options);
+    if (name === "lab_open_session") return openSession(args, options);
     if (name === "lab_snapshot_create") return snapshotLab("create", args, options);
     if (name === "lab_snapshot_restore") return snapshotLab("restore", args, options);
     if (name === "lab_snapshot_delete") return snapshotLab("delete", args, options);

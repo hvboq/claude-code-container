@@ -44,8 +44,11 @@ describe("lab-mcp foundation", () => {
             "lab_list",
             "lab_create",
             "lab_start",
+            "lab_reboot",
             "lab_stop",
             "lab_delete",
+            "lab_list_targets",
+            "lab_open_session",
             "lab_snapshot_create",
             "lab_snapshot_restore",
             "lab_snapshot_delete",
@@ -78,6 +81,24 @@ describe("lab-mcp foundation", () => {
         expect(startPayload).toEqual(expect.objectContaining({
             ok: false,
             error: "lab-provider-unsupported",
+        }));
+
+        const targets = await client.callTool({ name: "lab_list_targets", arguments: {} });
+        const targetsPayload = JSON.parse(((targets.content as Array<{ text?: string }>)[0].text ?? "{}"));
+        expect(targetsPayload).toEqual(expect.objectContaining({
+            ok: true,
+            targets: [expect.objectContaining({ labId: "mcp-lab", targetKind: "lab-vm", readiness: "stopped" })],
+        }));
+
+        const session = await client.callTool({ name: "lab_open_session", arguments: { labId: "mcp-lab", sessionId: "metadata-session", sessionType: "metadata" } });
+        const sessionPayload = JSON.parse(((session.content as Array<{ text?: string }>)[0].text ?? "{}"));
+        expect(sessionPayload).toEqual(expect.objectContaining({
+            ok: true,
+            session: expect.objectContaining({
+                id: "metadata-session",
+                state: "unavailable",
+                authority: "lab-mcp-metadata",
+            }),
         }));
     });
 });

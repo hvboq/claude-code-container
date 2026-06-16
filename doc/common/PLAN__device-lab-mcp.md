@@ -304,13 +304,17 @@ by the lab service, not the short-lived CCC agent container filesystem. The
 default CCC container may be deleted without deleting named labs; it should only
 hold client-side connection metadata.
 
-`lab.stop` stops runtime processes but keeps named-lab state. `lab.reboot`
-performs an intentional guest restart for a running lab and preserves the lab
-identity, disks, snapshots, leases, and artifacts. `lab.delete` removes the
+`lab.stop` stops runtime processes but keeps named-lab state. `lab_reboot` is
+implemented for the container-QEMU provider as a stop/start sequence through
+the same provider readiness gates; it preserves the lab identity, disks,
+snapshots, workspace/artifact paths, and metadata. `lab.delete` removes the
 named lab's metadata, overlays, workspace disk, snapshots, and artifacts after
 the provider confirms no runtime handle remains. `lab.prune` removes expired
 throwaway labs, old retained-failure labs, and cache entries according to
-quotas.
+quotas. `lab_list_targets` and `lab_open_session` now provide baseline
+target/session metadata for named labs, including runtime state, readiness,
+workspace/artifact paths, and durable session records without exposing raw QEMU
+monitor socket paths or host shell authority.
 
 Host reboot is not the same operation as `lab.reboot`. After a host or
 lab-runner service restart, providers must recover by reconciling durable
@@ -1531,10 +1535,11 @@ are sound. The remaining risk is not the device matrix itself, but the security
 and lifecycle contract around the lab boundary and high-privilege broker tools.
 
 Required hardening before treating the design as production-ready:
-- Define a separate `lab-mcp` contract for `lab.start`, `lab.stop`,
-  `lab.reboot`, `lab.delete`, `lab.sync_workspace`, `lab.export_artifacts`,
-  `lab.open_session`, and `lab.list_targets`. Keep VM/container/cloud provider
-  details behind that contract, and keep device interaction in `device-lab-mcp`.
+- A separate `lab-mcp` contract is defined for `lab_start`, `lab_stop`,
+  `lab_reboot`, `lab_delete`, `lab_sync_workspace`, `lab_export_artifacts`,
+  `lab_open_session`, and `lab_list_targets`. VM/container/cloud provider
+  details stay behind that contract, and device interaction stays in
+  `device-lab-mcp`.
 - Add an opt-in CCC `lab-runner` container profile for hosts/runtimes that can
   safely expose nested virtualization into a container. The default CCC agent
   container must remain unprivileged. The lab-runner profile may mount `/dev/kvm`
@@ -1543,9 +1548,10 @@ Required hardening before treating the design as production-ready:
   host control.
 - Container-native VM lab provider baseline is implemented behind the `lab-mcp`
   provider contract and `lab-runner` profile. Bounded local lab-state workspace
-  sync and artifact export policy are implemented. Remaining work is richer
-  guest readiness/session attachment, in-guest workspace/artifact transport,
-  base-image provisioning, and CI/provider-specific smoke jobs.
+  sync, artifact export policy, reboot, target listing, and baseline metadata
+  session records are implemented. Remaining work is richer guest readiness
+  probes, bounded in-guest workspace/artifact transport, base-image
+  provisioning, and CI/provider-specific smoke jobs.
 - Owner identity hardening is implemented: host CLI and in-container MCP now
   share a canonical profile/worktree-aware owner basis, with tests covering
   profile separation, worktree separation, broker CLI routing, and MCP context
