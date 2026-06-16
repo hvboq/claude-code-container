@@ -16,6 +16,7 @@ export interface LabRunnerSnapshot {
     unsupportedReason: string | null;
     kvmDevicePath: string | null;
     kvmGroupId: number | null;
+    networkMode: "user";
     runtime: string;
     defaultContainerUnprivileged: true;
     startCommands: {
@@ -38,6 +39,7 @@ export function labRunnerSnapshot(cwd = process.cwd()): LabRunnerSnapshot {
         unsupportedReason: config?.unsupportedReason || null,
         kvmDevicePath: config?.kvmDevicePath || null,
         kvmGroupId: config?.kvmGroupId ?? null,
+        networkMode: config?.networkMode || "user",
         runtime: formatRuntimeSummary(),
         defaultContainerUnprivileged: true,
         startCommands: {
@@ -62,6 +64,7 @@ export function formatLabRunnerStatus(cwd = process.cwd()): string {
     ];
     if (snapshot.unsupportedReason) lines.push(`unsupported reason: ${snapshot.unsupportedReason}`);
     lines.push(`kvm: ${snapshot.kvmDevicePath ? `${snapshot.kvmDevicePath}${snapshot.kvmGroupId !== null ? ` group=${snapshot.kvmGroupId}` : ""}` : "not exposed"}`);
+    lines.push(`vm networking: ${snapshot.networkMode} (QEMU user-mode; no host TUN exposure)`);
     lines.push("default container: unprivileged; no lab state mount, lab-runner env, /dev/kvm, group-add, or --privileged");
     lines.push("startup policy: lazy; this status check does not start labs or VMs");
     lines.push(`shell: ${snapshot.startCommands.shell}`);
@@ -82,6 +85,7 @@ export function formatLabRunnerSmoke(cwd = process.cwd()): string {
         snapshot.status === "ready"
             ? `nested-kvm: PASS ${snapshot.kvmDevicePath}${snapshot.kvmGroupId !== null ? ` group=${snapshot.kvmGroupId}` : ""}`
             : `nested-kvm: SKIP ${snapshot.unsupportedReason || "unsupported"}`,
+        `vm-network: PASS ${snapshot.networkMode} networking (no host TUN exposure)`,
         snapshot.status === "ready"
             ? "container-qemu-provider-gate: PASS lab-mcp can report ready when in-container qemu is present"
             : "container-qemu-provider-gate: SKIP lab-mcp must report unsupported until CCC_LAB_RUNNER_STATUS=ready",

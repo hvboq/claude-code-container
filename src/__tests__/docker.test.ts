@@ -425,6 +425,7 @@ describe("docker.ts module exports", () => {
                 stateContainerDir: "/home/ccc/.ccc/labs",
                 kvmDevicePath: "/dev/kvm",
                 kvmGroupId: 108,
+                networkMode: "user",
             });
         });
 
@@ -443,6 +444,7 @@ describe("docker.ts module exports", () => {
             expect(config?.status).toBe("unsupported");
             expect(config?.unsupportedReason).toMatch(/\/dev\/kvm/);
             expect(config?.kvmDevicePath).toBeUndefined();
+            expect(config?.networkMode).toBe("user");
         });
 
         it("reports unsupported for VM-backed Docker Desktop style runtimes", () => {

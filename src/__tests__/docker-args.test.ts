@@ -746,6 +746,7 @@ describe("buildDockerRunArgs — lab-runner profile", () => {
                 status: "unsupported",
                 stateVolumeName: "ccc-project-lab-state",
                 stateContainerDir: "/home/ccc/.ccc/labs",
+                networkMode: "user",
                 unsupportedReason: "/dev/kvm is not available",
             },
         }));
@@ -756,9 +757,11 @@ describe("buildDockerRunArgs — lab-runner profile", () => {
         expect(envs["CCC_LAB_RUNNER"]).toBe("1");
         expect(envs["CCC_LAB_RUNNER_STATUS"]).toBe("unsupported");
         expect(envs["CCC_LAB_STATE_DIR"]).toBe("/home/ccc/.ccc/labs");
+        expect(envs["CCC_LAB_NET_MODE"]).toBe("user");
         expect(envs["CCC_LAB_RUNNER_UNSUPPORTED_REASON"]).toBe("/dev/kvm is not available");
         expect(args).not.toContain("--device");
         expect(args).not.toContain("/dev/kvm:/dev/kvm");
+        expect(args).not.toContain("/dev/net/tun:/dev/net/tun");
         expect(args).not.toContain("--privileged");
     });
 
@@ -770,6 +773,7 @@ describe("buildDockerRunArgs — lab-runner profile", () => {
                 stateContainerDir: "/home/ccc/.ccc/labs",
                 kvmDevicePath: "/dev/kvm",
                 kvmGroupId: 108,
+                networkMode: "user",
             },
         }));
         const mounts = extractVolumeMounts(args);
@@ -777,8 +781,11 @@ describe("buildDockerRunArgs — lab-runner profile", () => {
 
         expect(mounts).toContain("ccc-project-lab-state:/home/ccc/.ccc/labs");
         expect(envs["CCC_LAB_RUNNER_STATUS"]).toBe("ready");
+        expect(envs["CCC_LAB_NET_MODE"]).toBe("user");
+        expect(envs).not.toHaveProperty("CCC_LAB_TUN_PATH");
         expect(args).toContain("--device");
         expect(args).toContain("/dev/kvm:/dev/kvm");
+        expect(args).not.toContain("/dev/net/tun:/dev/net/tun");
         expect(args).toContain("--group-add");
         expect(args).toContain("108");
         expect(args).not.toContain("--privileged");

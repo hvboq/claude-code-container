@@ -331,6 +331,7 @@ export function labProviderStatus(options = {}) {
     const qemu = options.qemuPath ?? commandPath("qemu-system-x86_64", ctx.env);
     const qemuImg = options.qemuImgPath ?? commandPath("qemu-img", ctx.env);
     const kvmPath = options.kvmPath || "/dev/kvm";
+    const networkMode = "user";
     const kvmAvailable = options.kvmAvailable ?? existsSync(kvmPath);
     let status = "unsupported";
     let reason = "";
@@ -350,6 +351,7 @@ export function labProviderStatus(options = {}) {
         qemu,
         qemuImg,
         kvmPath,
+        networkMode,
     };
 }
 

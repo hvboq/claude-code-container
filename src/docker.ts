@@ -69,6 +69,7 @@ export interface LabRunnerRunConfig {
     stateContainerDir: string;
     kvmDevicePath?: string;
     kvmGroupId?: number;
+    networkMode: "user";
     unsupportedReason?: string;
 }
 
@@ -165,6 +166,7 @@ export function buildDockerRunArgs(opts: DockerRunArgsOptions): string[] {
         args.push("-e", "CCC_LAB_RUNNER=1");
         args.push("-e", `CCC_LAB_RUNNER_STATUS=${opts.labRunner.status}`);
         args.push("-e", `CCC_LAB_STATE_DIR=${opts.labRunner.stateContainerDir}`);
+        args.push("-e", `CCC_LAB_NET_MODE=${opts.labRunner.networkMode}`);
         if (opts.labRunner.unsupportedReason) {
             args.push("-e", `CCC_LAB_RUNNER_UNSUPPORTED_REASON=${opts.labRunner.unsupportedReason}`);
         }
@@ -214,6 +216,7 @@ export function buildLabRunnerRunConfig(profile: string | undefined, containerNa
             status: "unsupported",
             stateVolumeName,
             stateContainerDir: LAB_RUNNER_STATE_CONTAINER_DIR,
+            networkMode: "user",
             unsupportedReason,
         };
     }
@@ -232,6 +235,7 @@ export function buildLabRunnerRunConfig(profile: string | undefined, containerNa
         stateContainerDir: LAB_RUNNER_STATE_CONTAINER_DIR,
         kvmDevicePath,
         kvmGroupId,
+        networkMode: "user",
     };
 }
 

@@ -237,6 +237,13 @@ Lab-runner container profile status:
 - On native Linux Docker/rootful Podman with `/dev/kvm`, CCC adds only bounded
   KVM wiring: `--device /dev/kvm:/dev/kvm` and the detected KVM group via
   `--group-add`. It does not enable `--privileged`.
+- Because CCC containers currently use host networking, the ready `lab-runner`
+  profile does not expose `/dev/net/tun`; doing so would create a host-network
+  namespace TUN/TAP control surface. CCC instead sets `CCC_LAB_NET_MODE=user`
+  and expects QEMU user-mode networking for in-container VM smoke and provider
+  flows. Unsupported lab-runner containers also receive that user-mode
+  networking diagnostic, but no container receives `/dev/net/tun` in this host
+  networking model; default CCC containers receive no lab-runner env at all.
 - On Docker Desktop, podman-machine, rootless Podman, non-Linux hosts, or hosts
   without `/dev/kvm`, CCC still creates the lab-runner container with the
   durable state volume and sets `CCC_LAB_RUNNER_STATUS=unsupported` plus a

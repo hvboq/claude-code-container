@@ -54,7 +54,31 @@ describe("lab-mcp container-QEMU provider", () => {
             status: "unsupported",
             unsupportedReason: "CCC_LAB_RUNNER is not enabled for this container",
             stateRoot: root,
+            networkMode: "user",
         }));
+    });
+
+    it("reports lab-runner VM networking diagnostics without host TUN exposure", () => {
+        const root = tempRoot();
+        const status = labProviderStatus({
+            env: {
+                CCC_LAB_RUNNER: "1",
+                CCC_LAB_RUNNER_STATUS: "ready",
+                CCC_LAB_NET_MODE: "user",
+            },
+            stateRoot: root,
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            qemuImgPath: "/usr/bin/qemu-img",
+            kvmAvailable: true,
+        });
+
+        expect(status).toEqual(expect.objectContaining({
+            ok: true,
+            available: true,
+            status: "ready",
+            networkMode: "user",
+        }));
+        expect(status).not.toHaveProperty("tunPath");
     });
 
     it("creates and lists owner-scoped named labs under the lab state root", () => {
