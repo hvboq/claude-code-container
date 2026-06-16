@@ -314,7 +314,11 @@ throwaway labs, old retained-failure labs, and cache entries according to
 quotas. `lab_list_targets` and `lab_open_session` now provide baseline
 target/session metadata for named labs, including runtime state, readiness,
 workspace/artifact paths, and durable session records without exposing raw QEMU
-monitor socket paths or host shell authority.
+monitor socket paths or host shell authority. `lab_probe_readiness` records a
+bounded readiness result for a running lab target: by default it verifies only
+the recorded VM process handle and stores `process-running` metadata; future
+guest-agent, SSH, or monitor-backed readiness checks must be mediated by
+bounded provider hooks rather than exposed as raw control channels.
 
 Host reboot is not the same operation as `lab.reboot`. After a host or
 lab-runner service restart, providers must recover by reconciling durable
@@ -1537,9 +1541,9 @@ and lifecycle contract around the lab boundary and high-privilege broker tools.
 Required hardening before treating the design as production-ready:
 - A separate `lab-mcp` contract is defined for `lab_start`, `lab_stop`,
   `lab_reboot`, `lab_delete`, `lab_sync_workspace`, `lab_export_artifacts`,
-  `lab_open_session`, and `lab_list_targets`. VM/container/cloud provider
-  details stay behind that contract, and device interaction stays in
-  `device-lab-mcp`.
+  `lab_open_session`, `lab_list_targets`, and `lab_probe_readiness`.
+  VM/container/cloud provider details stay behind that contract, and device
+  interaction stays in `device-lab-mcp`.
 - Add an opt-in CCC `lab-runner` container profile for hosts/runtimes that can
   safely expose nested virtualization into a container. The default CCC agent
   container must remain unprivileged. The lab-runner profile may mount `/dev/kvm`
@@ -1549,9 +1553,9 @@ Required hardening before treating the design as production-ready:
 - Container-native VM lab provider baseline is implemented behind the `lab-mcp`
   provider contract and `lab-runner` profile. Bounded local lab-state workspace
   sync, artifact export policy, reboot, target listing, and baseline metadata
-  session records are implemented. Remaining work is richer guest readiness
-  probes, bounded in-guest workspace/artifact transport, base-image
-  provisioning, and CI/provider-specific smoke jobs.
+  session/readiness records are implemented. Remaining work is richer
+  guest-agent readiness probes, bounded in-guest workspace/artifact transport,
+  base-image provisioning, and CI/provider-specific smoke jobs.
 - Owner identity hardening is implemented: host CLI and in-container MCP now
   share a canonical profile/worktree-aware owner basis, with tests covering
   profile separation, worktree separation, broker CLI routing, and MCP context

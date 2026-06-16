@@ -189,6 +189,17 @@ function recordFileOperation(ctx, lab, operation) {
     return next;
 }
 
+function defaultProcessExists(pid) {
+    if (!pid) return false;
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch (error) {
+        if (error?.code === "ESRCH") return false;
+        throw error;
+    }
+}
+
 export function labProviderStatus(options = {}) {
     const ctx = context(options);
     const qemu = options.qemuPath ?? commandPath("qemu-system-x86_64", ctx.env);
@@ -296,6 +307,8 @@ export function buildQemuArgs(lab) {
 
 function targetForLab(lab) {
     const running = lab.runtimeState === "running";
+    const latestReadiness = running ? lab.readiness?.latest || null : null;
+    const readiness = running ? (latestReadiness?.state || "process-running") : "stopped";
     return {
         id: `${lab.id}:vm`,
         labId: lab.id,
@@ -303,11 +316,12 @@ function targetForLab(lab) {
         targetKind: "lab-vm",
         provider: lab.provider || PROVIDER_NAME,
         runtimeState: lab.runtimeState,
-        readiness: running ? "ready" : "stopped",
-        sessionState: running ? "attachable" : "unavailable",
-        attachable: running,
+        readiness,
+        sessionState: running && readiness !== "failed" ? "attachable" : "unavailable",
+        attachable: running && readiness !== "failed",
         creatable: false,
         runtime: publicRuntime(lab.runtime),
+        readinessProbe: latestReadiness,
         paths: {
             workspaceDir: lab.paths.workspaceDir,
             artifactsDir: lab.paths.artifactsDir,
@@ -329,8 +343,12 @@ function publicRuntime(runtime) {
 }
 
 function publicLab(lab) {
+    const readiness = lab.runtimeState === "running"
+        ? lab.readiness
+        : lab.readiness ? { ...lab.readiness, latest: null } : lab.readiness;
     return {
         ...lab,
+        readiness,
         runtime: publicRuntime(lab.runtime),
     };
 }
@@ -363,6 +381,108 @@ function appendLabSession(ctx, lab, session) {
         ...lab,
         updatedAt: session.createdAt,
         sessions: [...sessions.filter((entry) => entry.id !== session.id), session].slice(-50),
+    };
+    writeLab(ctx, next);
+    return next;
+}
+
+function readinessStateFromProbe(probeResult) {
+    if (!probeResult || typeof probeResult !== "object") return "process-running";
+    if (typeof probeResult.state === "string") return probeResult.state;
+    if (probeResult.ok === false) return "failed";
+    if (probeResult.ready === true) return "ready";
+    return "process-running";
+}
+
+function publicReadinessProbeResult(result) {
+    if (!result || typeof result !== "object") return {};
+    const stripKeys = new Set(["args", "argv", "command", "providerArgs", "socketPath"]);
+    const sanitize = (value) => {
+        if (Array.isArray(value)) return value.map((entry) => sanitize(entry));
+        if (value && typeof value === "object") {
+            return Object.fromEntries(Object.entries(value)
+                .filter(([key]) => !stripKeys.has(key))
+                .map(([key, entry]) => [key, sanitize(entry)]));
+        }
+        if (typeof value === "string") {
+            let next = value;
+            if (next.includes("qemu-monitor.sock")) {
+                next = next.replace(/unix:[^,\s]+qemu-monitor\.sock/g, "unix:<provider-internal-monitor>");
+            }
+            if (/^-/.test(next) || next.startsWith("file=/") || next.startsWith("/")) {
+                return "<provider-internal>";
+            }
+            return next;
+        }
+        return value;
+    };
+    return sanitize(result);
+}
+
+function buildReadinessResult(lab, target, options = {}) {
+    const timestamp = nowIso(options);
+    const pid = lab.runtime?.pid || null;
+    const processExists = options.processExists || defaultProcessExists;
+    let runtimeAlive = false;
+    try {
+        runtimeAlive = processExists(pid, lab) === true;
+    } catch (error) {
+        return {
+            id: `readiness-${timestamp.replace(/[^0-9A-Za-z._-]+/g, "-").replace(/-+$/g, "")}`,
+            labId: lab.id,
+            targetId: target.id,
+            provider: lab.provider || PROVIDER_NAME,
+            state: "failed",
+            checkedAt: timestamp,
+            checks: [
+                { name: "runtime-process", status: "error", pid, message: error.message },
+            ],
+            diagnostics: { kind: "process-check-error" },
+        };
+    }
+    if (!runtimeAlive) {
+        return {
+            id: `readiness-${timestamp.replace(/[^0-9A-Za-z._-]+/g, "-").replace(/-+$/g, "")}`,
+            labId: lab.id,
+            targetId: target.id,
+            provider: lab.provider || PROVIDER_NAME,
+            state: "failed",
+            checkedAt: timestamp,
+            checks: [
+                { name: "runtime-process", status: "fail", pid, reason: "runtime-process-not-found" },
+            ],
+            diagnostics: { kind: "runtime-process-not-found" },
+        };
+    }
+    const probeRunner = options.readinessProbeRunner;
+    const rawProbe = typeof probeRunner === "function" ? publicReadinessProbeResult(probeRunner(lab, { target, checkedAt: timestamp })) : null;
+    const state = rawProbe ? readinessStateFromProbe(rawProbe) : "process-running";
+    const probeChecks = Array.isArray(rawProbe?.checks) ? rawProbe.checks : [];
+    return {
+        id: `readiness-${timestamp.replace(/[^0-9A-Za-z._-]+/g, "-").replace(/-+$/g, "")}`,
+        labId: lab.id,
+        targetId: target.id,
+        provider: lab.provider || PROVIDER_NAME,
+        state,
+        checkedAt: timestamp,
+        checks: [
+            { name: "runtime-process", status: "pass", pid },
+            ...probeChecks,
+            ...(rawProbe ? [] : [{ name: "guest-readiness", status: "skipped", reason: "no-bounded-guest-probe-configured" }]),
+        ],
+        diagnostics: rawProbe?.diagnostics || { kind: "process-only" },
+    };
+}
+
+function recordReadiness(ctx, lab, readiness) {
+    const history = Array.isArray(lab.readiness?.history) ? lab.readiness.history : [];
+    const next = {
+        ...lab,
+        updatedAt: readiness.checkedAt,
+        readiness: {
+            latest: readiness,
+            history: [...history.filter((entry) => entry.id !== readiness.id), readiness].slice(-50),
+        },
     };
     writeLab(ctx, next);
     return next;
@@ -427,6 +547,34 @@ export function listTargets(args = {}, options = {}) {
         ownerId: ctx.owner,
         targets: listLabs(options).labs.map((lab) => targetForLab(lab)),
     };
+}
+
+export function probeReadiness(args = {}, options = {}) {
+    const ctx = context(options);
+    const loaded = readLab(ctx, String(args.labId || ""));
+    if (!loaded.ok) return loaded;
+    const target = targetForLab(loaded.lab);
+    const targetId = args.targetId ? String(args.targetId) : target.id;
+    if (targetId !== target.id) return { ok: false, error: "target-not-found", targetId, labId: loaded.lab.id };
+    if (loaded.lab.runtimeState !== "running") {
+        return {
+            ok: false,
+            error: "lab-not-running",
+            ownerId: ctx.owner,
+            lab: publicLab(loaded.lab),
+            target,
+            readiness: {
+                labId: loaded.lab.id,
+                targetId,
+                state: "stopped",
+                checkedAt: nowIso(options),
+                checks: [{ name: "runtime-process", status: "skipped", reason: "lab-not-running" }],
+            },
+        };
+    }
+    const readiness = buildReadinessResult(loaded.lab, target, options);
+    const lab = recordReadiness(ctx, loaded.lab, readiness);
+    return { ok: readiness.state !== "failed", ownerId: ctx.owner, lab: publicLab(lab), target: targetForLab(lab), readiness };
 }
 
 export function openSession(args = {}, options = {}) {
@@ -626,6 +774,7 @@ export function handleLabTool(name, args = {}, options = {}) {
     if (name === "lab_stop") return stopLab(args, options);
     if (name === "lab_delete") return deleteLab(args, options);
     if (name === "lab_list_targets") return listTargets(args, options);
+    if (name === "lab_probe_readiness") return probeReadiness(args, options);
     if (name === "lab_open_session") return openSession(args, options);
     if (name === "lab_snapshot_create") return snapshotLab("create", args, options);
     if (name === "lab_snapshot_restore") return snapshotLab("restore", args, options);

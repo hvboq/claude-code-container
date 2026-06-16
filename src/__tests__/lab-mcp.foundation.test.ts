@@ -48,6 +48,7 @@ describe("lab-mcp foundation", () => {
             "lab_stop",
             "lab_delete",
             "lab_list_targets",
+            "lab_probe_readiness",
             "lab_open_session",
             "lab_snapshot_create",
             "lab_snapshot_restore",
@@ -99,6 +100,15 @@ describe("lab-mcp foundation", () => {
                 state: "unavailable",
                 authority: "lab-mcp-metadata",
             }),
+        }));
+
+        const readiness = await client.callTool({ name: "lab_probe_readiness", arguments: { labId: "mcp-lab" } });
+        expect(readiness.isError).toBe(true);
+        const readinessPayload = JSON.parse(((readiness.content as Array<{ text?: string }>)[0].text ?? "{}"));
+        expect(readinessPayload).toEqual(expect.objectContaining({
+            ok: false,
+            error: "lab-not-running",
+            readiness: expect.objectContaining({ state: "stopped" }),
         }));
     });
 });

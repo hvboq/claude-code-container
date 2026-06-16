@@ -10,6 +10,7 @@ import {
     listTargets,
     openSession,
     ownerId,
+    probeReadiness,
     rebootLab,
     snapshotLab,
     syncWorkspace,
@@ -237,7 +238,7 @@ describe("lab-mcp container-QEMU provider", () => {
 
         expect(session).toEqual(expect.objectContaining({
             ok: true,
-            target: expect.objectContaining({ attachable: true, readiness: "ready" }),
+            target: expect.objectContaining({ attachable: true, readiness: "process-running" }),
             session: expect.objectContaining({
                 id: "monitor-session",
                 state: "open",
@@ -251,6 +252,188 @@ describe("lab-mcp container-QEMU provider", () => {
         }));
         expect(JSON.stringify(listTargets({ labId: "session-vm" }, { env, stateRoot: root }))).not.toContain("qemu-monitor.sock");
         expect(JSON.stringify(session)).not.toContain("qemu-monitor.sock");
+    });
+
+    it("probes readiness with safe process metadata and reflects latest target state", () => {
+        const root = tempRoot();
+        const env = {
+            CCC_DEVICE_LAB_OWNER_BASIS: "ccc-readiness:/project/example",
+            CCC_LAB_RUNNER: "1",
+            CCC_LAB_RUNNER_STATUS: "ready",
+        };
+        const created = createLab({ name: "Readiness VM" }, { env, stateRoot: root });
+        expect(created.ok).toBe(true);
+
+        const stopped = probeReadiness({ labId: "readiness-vm" }, {
+            env,
+            stateRoot: root,
+            now: "2026-06-16T03:00:00.000Z",
+        });
+        expect(stopped).toEqual(expect.objectContaining({
+            ok: false,
+            error: "lab-not-running",
+            readiness: expect.objectContaining({ state: "stopped" }),
+        }));
+        expect(stopped.lab.readiness).toBeUndefined();
+
+        const started = startLab({ labId: "readiness-vm" }, {
+            env,
+            stateRoot: root,
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: () => ({ ok: true, pid: 4444 }),
+            now: "2026-06-16T03:01:00.000Z",
+        });
+        expect(started.ok).toBe(true);
+
+        const invalidTarget = probeReadiness({ labId: "readiness-vm", targetId: "other:vm" }, {
+            env,
+            stateRoot: root,
+        });
+        expect(invalidTarget).toEqual(expect.objectContaining({ ok: false, error: "target-not-found" }));
+
+        const processOnly = probeReadiness({ labId: "readiness-vm" }, {
+            env,
+            stateRoot: root,
+            processExists: (pid: number) => pid === 4444,
+            now: "2026-06-16T03:02:00.000Z",
+        });
+        expect(processOnly).toEqual(expect.objectContaining({
+            ok: true,
+            readiness: expect.objectContaining({
+                state: "process-running",
+                checks: expect.arrayContaining([
+                    expect.objectContaining({ name: "runtime-process", status: "pass", pid: 4444 }),
+                    expect.objectContaining({ name: "guest-readiness", status: "skipped" }),
+                ]),
+            }),
+            target: expect.objectContaining({ readiness: "process-running", attachable: true }),
+        }));
+        expect(listTargets({ labId: "readiness-vm" }, { env, stateRoot: root })).toEqual(expect.objectContaining({
+            targets: [expect.objectContaining({
+                readiness: "process-running",
+                readinessProbe: expect.objectContaining({ state: "process-running" }),
+            })],
+        }));
+
+        const ready = probeReadiness({ labId: "readiness-vm" }, {
+            env,
+            stateRoot: root,
+            processExists: () => true,
+            readinessProbeRunner: () => ({
+                ok: true,
+                ready: true,
+                checks: [{ name: "guest-agent", status: "pass" }],
+                diagnostics: {
+                    kind: "bounded-probe",
+                    raw: "unix:/tmp/qemu-monitor.sock,server,nowait",
+                    providerArgs: ["-monitor", "unix:/tmp/qemu-monitor.sock,server,nowait", "-drive", "file=/host/private.qcow2"],
+                    argv: ["-drive", "file=/host/other.qcow2"],
+                    hostPath: "/host/private.qcow2",
+                },
+                args: ["-monitor", "unix:/tmp/qemu-monitor.sock,server,nowait"],
+            }),
+            now: "2026-06-16T03:03:00.000Z",
+        });
+        expect(ready).toEqual(expect.objectContaining({
+            ok: true,
+            readiness: expect.objectContaining({
+                state: "ready",
+                checks: expect.arrayContaining([expect.objectContaining({ name: "guest-agent", status: "pass" })]),
+            }),
+            target: expect.objectContaining({ readiness: "ready" }),
+        }));
+        expect(JSON.stringify(ready)).not.toContain("qemu-monitor.sock");
+        expect(JSON.stringify(ready)).not.toContain("/host/private.qcow2");
+        expect(JSON.stringify(ready)).not.toContain("/host/other.qcow2");
+    });
+
+    it("records failed readiness when a running lab runtime process is gone", () => {
+        const root = tempRoot();
+        const env = {
+            CCC_DEVICE_LAB_OWNER_BASIS: "ccc-readiness-fail:/project/example",
+            CCC_LAB_RUNNER: "1",
+            CCC_LAB_RUNNER_STATUS: "ready",
+        };
+        const created = createLab({ name: "Readiness Fail VM" }, { env, stateRoot: root });
+        expect(created.ok).toBe(true);
+        const started = startLab({ labId: "readiness-fail-vm" }, {
+            env,
+            stateRoot: root,
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: () => ({ ok: true, pid: 5555 }),
+        });
+        expect(started.ok).toBe(true);
+
+        const failed = probeReadiness({ labId: "readiness-fail-vm" }, {
+            env,
+            stateRoot: root,
+            processExists: () => false,
+            now: "2026-06-16T03:10:00.000Z",
+        });
+
+        expect(failed).toEqual(expect.objectContaining({
+            ok: false,
+            readiness: expect.objectContaining({
+                state: "failed",
+                diagnostics: { kind: "runtime-process-not-found" },
+            }),
+            target: expect.objectContaining({ readiness: "failed", attachable: false }),
+        }));
+    });
+
+    it("does not expose stale ready probes after a lab stops", () => {
+        const root = tempRoot();
+        const env = {
+            CCC_DEVICE_LAB_OWNER_BASIS: "ccc-readiness-stop:/project/example",
+            CCC_LAB_RUNNER: "1",
+            CCC_LAB_RUNNER_STATUS: "ready",
+        };
+        const created = createLab({ name: "Readiness Stop VM" }, { env, stateRoot: root });
+        expect(created.ok).toBe(true);
+        const started = startLab({ labId: "readiness-stop-vm" }, {
+            env,
+            stateRoot: root,
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: () => ({ ok: true, pid: 6666 }),
+        });
+        expect(started.ok).toBe(true);
+        const ready = probeReadiness({ labId: "readiness-stop-vm" }, {
+            env,
+            stateRoot: root,
+            processExists: () => true,
+            readinessProbeRunner: () => ({ ready: true }),
+        });
+        expect(ready.target).toEqual(expect.objectContaining({ readiness: "ready" }));
+
+        const stopped = stopLab({ labId: "readiness-stop-vm" }, {
+            env,
+            stateRoot: root,
+            killProcess: () => {},
+        });
+        expect(stopped.ok).toBe(true);
+        expect(stopped.lab.readiness.latest).toBeNull();
+        const targets = listTargets({ labId: "readiness-stop-vm" }, { env, stateRoot: root });
+        expect(targets).toEqual(expect.objectContaining({
+            targets: [expect.objectContaining({
+                runtimeState: "stopped",
+                readiness: "stopped",
+                attachable: false,
+                readinessProbe: null,
+            })],
+        }));
+        const session = openSession({ labId: "readiness-stop-vm", sessionId: "stopped-session" }, {
+            env,
+            stateRoot: root,
+        });
+        expect(session.target).toEqual(expect.objectContaining({
+            runtimeState: "stopped",
+            readiness: "stopped",
+            readinessProbe: null,
+        }));
+        expect(session.lab.readiness.latest).toBeNull();
     });
 
     it("reboots running labs through stop/start gates and preserves named lab state", () => {
