@@ -10,6 +10,7 @@ import { handleWindowsTool, listWindowsDevices, windowsBackend } from "./backend
 import { brokerApple, brokerAppium, brokerCommand, brokerDeviceTool, brokerLease, brokerPhysical, brokerRpc, brokerService, brokerShutdown, brokerStatus, implicitBrokerProbeOptions } from "./broker.mjs";
 import { ownerId } from "./context.mjs";
 import { currentDisplayTarget, handleDisplayTool, x11Available } from "./display/x11.mjs";
+import { evaluateDestructivePolicy } from "./policy/destructive.mjs";
 import { jsonResult, textResult } from "./responses.mjs";
 import { TOOLS } from "./tools.mjs";
 
@@ -93,6 +94,13 @@ function summarizeToolResult(result) {
     return {
         isError: Boolean(result?.isError),
         content: (result?.content || []).map(summarizeContentItem),
+    };
+}
+
+function policyDeniedResult(policy) {
+    return {
+        content: [{ type: "text", text: JSON.stringify({ ok: false, policy }, null, 2) }],
+        isError: true,
     };
 }
 
@@ -600,6 +608,9 @@ async function handleBrokerMobileTool(name, args) {
 }
 
 async function dispatchTool(name, args) {
+    const policy = evaluateDestructivePolicy(name, args);
+    if (!policy.ok) return policyDeniedResult(policy);
+
     if (wantsBrokerLifecycle(name, args)) return handleBrokerLifecycleTool(name, args);
     if (wantsBrokerDeviceTool(name, args)) return handleBrokerDeviceTool(name, args);
     if (wantsBrokerMobile(name, args)) return handleBrokerMobileTool(name, args);
@@ -678,6 +689,9 @@ export async function startServer() {
         const { name, arguments: args = {} } = request.params;
 
         try {
+            const policy = evaluateDestructivePolicy(name, args);
+            if (!policy.ok) return policyDeniedResult(policy);
+
             switch (name) {
                 case "device_backends":
                     return jsonResult({

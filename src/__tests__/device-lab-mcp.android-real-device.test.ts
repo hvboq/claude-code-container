@@ -292,7 +292,7 @@ describe("device-lab MCP Android real-device flows with fake SDK", () => {
 
         const unsafeBattery = await client.callTool({
             name: "mobile_set_battery",
-            arguments: { deviceId: "android-device-real-pixel", level: 10 },
+            arguments: { deviceId: "android-device-real-pixel", level: 10, confirmDestructive: true },
         });
         expect(unsafeBattery.isError).toBe(true);
         expect((unsafeBattery.content as Array<{ text?: string }>)[0].text).toContain("Android real devices do not support mobile_set_battery safely");

@@ -125,9 +125,9 @@ describe("device-lab MCP Android emulator lifecycle with fake SDK", () => {
             ["mobile_grant_permission", { deviceId: "android-pixel-owned", packageName: "com.example.mobile", permission: "android.permission.CAMERA" }],
             ["mobile_revoke_permission", { deviceId: "android-pixel-owned", packageName: "com.example.mobile", permission: "android.permission.CAMERA" }],
             ["mobile_set_location", { deviceId: "android-pixel-owned", latitude: 37.7749, longitude: -122.4194, altitude: 10 }],
-            ["mobile_set_battery", { deviceId: "android-pixel-owned", level: 42, charging: true }],
-            ["mobile_set_network", { deviceId: "android-pixel-owned", wifi: false, data: true }],
-            ["mobile_toggle_airplane_mode", { deviceId: "android-pixel-owned", enabled: true }],
+            ["mobile_set_battery", { deviceId: "android-pixel-owned", level: 42, charging: true, confirmDestructive: true }],
+            ["mobile_set_network", { deviceId: "android-pixel-owned", wifi: false, data: true, confirmDestructive: true }],
+            ["mobile_toggle_airplane_mode", { deviceId: "android-pixel-owned", enabled: true, confirmDestructive: true }],
             ["mobile_set_clipboard", { deviceId: "android-pixel-owned", text: "clip text" }],
             ["mobile_get_clipboard", { deviceId: "android-pixel-owned" }],
         ] as const;
@@ -373,12 +373,12 @@ describe("device-lab MCP Android emulator lifecycle with fake SDK", () => {
             ["device_install_app", { deviceId: "android-pixel-owned", path: "/tmp/Test.apk" }],
             ["device_launch_app", { deviceId: "android-pixel-owned", packageName: "com.example.test" }],
             ["device_launch_app", { deviceId: "android-pixel-owned", component: "com.example.test/.MainActivity" }],
-            ["device_reset", { deviceId: "android-pixel-owned", packageName: "com.example.test" }],
+            ["device_reset", { deviceId: "android-pixel-owned", packageName: "com.example.test", confirmDestructive: true }],
             ["mobile_install_app", { deviceId: "android-pixel-owned", path: "/tmp/Mobile.apk" }],
             ["mobile_launch_app", { deviceId: "android-pixel-owned", packageName: "com.example.mobile" }],
-            ["mobile_uninstall_app", { deviceId: "android-pixel-owned", packageName: "com.example.mobile" }],
+            ["mobile_uninstall_app", { deviceId: "android-pixel-owned", packageName: "com.example.mobile", confirmDestructive: true }],
             ["mobile_stop_app", { deviceId: "android-pixel-owned", packageName: "com.example.mobile" }],
-            ["mobile_clear_app_data", { deviceId: "android-pixel-owned", packageName: "com.example.mobile" }],
+            ["mobile_clear_app_data", { deviceId: "android-pixel-owned", packageName: "com.example.mobile", confirmDestructive: true }],
         ] as const;
         for (const [name, callArgs] of fileAndAppCalls) {
             const action = await client.callTool({ name, arguments: callArgs });
@@ -387,7 +387,7 @@ describe("device-lab MCP Android emulator lifecycle with fake SDK", () => {
 
         const deleteWhileRunning = await client.callTool({
             name: "device_delete",
-            arguments: { deviceId: "android-pixel-owned", deleteAvd: true },
+            arguments: { deviceId: "android-pixel-owned", deleteAvd: true, confirmDestructive: true },
         });
         expect(deleteWhileRunning.isError).toBe(true);
 
@@ -410,7 +410,7 @@ describe("device-lab MCP Android emulator lifecycle with fake SDK", () => {
 
         const deleted = await client.callTool({
             name: "device_delete",
-            arguments: { deviceId: "android-pixel-owned", deleteAvd: true },
+            arguments: { deviceId: "android-pixel-owned", deleteAvd: true, confirmDestructive: true },
         });
         expect(deleted.isError).not.toBe(true);
         const deletedPayload = JSON.parse(((deleted.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
@@ -542,7 +542,7 @@ describe("device-lab MCP Android emulator lifecycle with fake SDK", () => {
 
         const deleted = await client.callTool({
             name: "device_delete",
-            arguments: { deviceId: "android-foreign-metadata", deleteAvd: true },
+            arguments: { deviceId: "android-foreign-metadata", deleteAvd: true, confirmDestructive: true },
         });
         expect(deleted.isError).toBe(true);
         expect((deleted.content as Array<{ text?: string }>)[0].text).toContain("Refusing to delete non-owned Android AVD name");

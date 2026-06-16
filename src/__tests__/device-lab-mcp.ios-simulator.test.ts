@@ -220,7 +220,7 @@ describe("device-lab MCP iOS simulator lifecycle with fake simctl", () => {
 
         const reset = await client.callTool({
             name: "device_reset",
-            arguments: { deviceId: ownedDeviceId, bundleId: "com.example.Test" },
+            arguments: { deviceId: ownedDeviceId, bundleId: "com.example.Test", confirmDestructive: true },
         });
         expect(reset.isError).not.toBe(true);
         const resetPayload = JSON.parse(((reset.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
@@ -455,14 +455,14 @@ describe("device-lab MCP iOS simulator lifecycle with fake simctl", () => {
 
         const unsupportedBattery = await client.callTool({
             name: "mobile_set_battery",
-            arguments: { deviceId: ownedDeviceId, level: 50 },
+            arguments: { deviceId: ownedDeviceId, level: 50, confirmDestructive: true },
         });
         expect(unsupportedBattery.isError).toBe(true);
         expect((unsupportedBattery.content as Array<{ text?: string }>)[0].text).toContain("does not support mobile_set_battery through base simctl");
 
         const deleteWhileBooted = await client.callTool({
             name: "device_delete",
-            arguments: { deviceId: ownedDeviceId, deleteSimulator: true },
+            arguments: { deviceId: ownedDeviceId, deleteSimulator: true, confirmDestructive: true },
         });
         expect(deleteWhileBooted.isError).toBe(true);
 
@@ -485,7 +485,7 @@ describe("device-lab MCP iOS simulator lifecycle with fake simctl", () => {
 
         const eraseReset = await client.callTool({
             name: "device_reset",
-            arguments: { deviceId: ownedDeviceId, eraseSimulator: true },
+            arguments: { deviceId: ownedDeviceId, eraseSimulator: true, confirmDestructive: true },
         });
         expect(eraseReset.isError).not.toBe(true);
         const erasePayload = JSON.parse(((eraseReset.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
@@ -498,7 +498,7 @@ describe("device-lab MCP iOS simulator lifecycle with fake simctl", () => {
 
         const deleted = await client.callTool({
             name: "device_delete",
-            arguments: { deviceId: ownedDeviceId, deleteSimulator: true },
+            arguments: { deviceId: ownedDeviceId, deleteSimulator: true, confirmDestructive: true },
         });
         expect(deleted.isError).not.toBe(true);
         const deletedPayload = JSON.parse(((deleted.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
@@ -630,21 +630,21 @@ describe("device-lab MCP iOS simulator lifecycle with fake simctl", () => {
 
         const foreignAppReset = await client.callTool({
             name: "device_reset",
-            arguments: { deviceId: "ios-foreign-ios-metadata", bundleId: "com.example.Test" },
+            arguments: { deviceId: "ios-foreign-ios-metadata", bundleId: "com.example.Test", confirmDestructive: true },
         });
         expect(foreignAppReset.isError).toBe(true);
         expect((foreignAppReset.content as Array<{ text?: string }>)[0].text).toContain("Refusing iOS Simulator reset for non-owned simulator name");
 
         const eraseSimulator = await client.callTool({
             name: "device_reset",
-            arguments: { deviceId: "ios-foreign-ios-metadata", eraseSimulator: true },
+            arguments: { deviceId: "ios-foreign-ios-metadata", eraseSimulator: true, confirmDestructive: true },
         });
         expect(eraseSimulator.isError).toBe(true);
         expect((eraseSimulator.content as Array<{ text?: string }>)[0].text).toContain("Refusing to erase non-owned iOS Simulator name");
 
         const deleteSimulator = await client.callTool({
             name: "device_delete",
-            arguments: { deviceId: "ios-foreign-ios-metadata", deleteSimulator: true },
+            arguments: { deviceId: "ios-foreign-ios-metadata", deleteSimulator: true, confirmDestructive: true },
         });
         expect(deleteSimulator.isError).toBe(true);
         expect((deleteSimulator.content as Array<{ text?: string }>)[0].text).toContain("Refusing to delete non-owned iOS Simulator name");

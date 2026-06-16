@@ -549,7 +549,7 @@ describe("device-lab MCP broker Appium routing", () => {
                 ["mobile_install_app", { path: "/host/apps/Test.app" }],
                 ["mobile_launch_app", { bundleId: "com.example.Test" }],
                 ["mobile_stop_app", { bundleId: "com.example.Test" }],
-                ["mobile_uninstall_app", { bundleId: "com.example.Test" }],
+                ["mobile_uninstall_app", { bundleId: "com.example.Test", confirmDestructive: true }],
                 ["mobile_set_location", { latitude: 37.5, longitude: 127.0, altitude: 42 }],
                 ["mobile_set_clipboard", { text: "hello broker" }],
             ] as const) {
@@ -775,8 +775,8 @@ describe("device-lab MCP broker Appium routing", () => {
                 ["mobile_launch_app", { packageName: "com.example.android" }],
                 ["mobile_launch_app", { component: "com.example.android/.MainActivity" }],
                 ["mobile_stop_app", { packageName: "com.example.android" }],
-                ["mobile_uninstall_app", { packageName: "com.example.android" }],
-                ["mobile_clear_app_data", { packageName: "com.example.android" }],
+                ["mobile_uninstall_app", { packageName: "com.example.android", confirmDestructive: true }],
+                ["mobile_clear_app_data", { packageName: "com.example.android", confirmDestructive: true }],
                 ["mobile_set_location", { latitude: 35.1, longitude: 129.2 }],
                 ["mobile_set_clipboard", { text: "hello broker" }],
             ] as const) {
@@ -865,6 +865,7 @@ describe("device-lab MCP broker Appium routing", () => {
                 viaBroker: true,
                 backend: "ios-device",
                 bundleId: "com.example.Test",
+                confirmDestructive: true,
                 hostCandidates: ["127.0.0.1"],
                 port: 9,
                 timeoutMs: 50,

@@ -558,7 +558,7 @@ exit 0
         const logBeforeForceDelete = readFileSync(logPath, "utf-8");
         const runningForceDelete = await client.callTool({
             name: "device_delete",
-            arguments: { deviceId: "windows-delete-running", force: true },
+            arguments: { deviceId: "windows-delete-running", force: true, confirmDestructive: true },
         });
         expect(runningForceDelete.isError).not.toBe(true);
         const logAfterForceDelete = readFileSync(logPath, "utf-8");
@@ -595,7 +595,7 @@ exit 0
         writeFileSync(failStopPath, "fail");
         const failedForceDelete = await client.callTool({
             name: "device_delete",
-            arguments: { deviceId: "windows-delete-stop-failure", force: true },
+            arguments: { deviceId: "windows-delete-stop-failure", force: true, confirmDestructive: true },
         });
         expect(failedForceDelete.isError).toBe(true);
         expect((failedForceDelete.content as Array<{ text?: string }>)[0].text).toContain("forced stop failure");
@@ -610,7 +610,7 @@ exit 0
         rmSync(failStopPath, { force: true });
         const retryForceDelete = await client.callTool({
             name: "device_delete",
-            arguments: { deviceId: "windows-delete-stop-failure", force: true },
+            arguments: { deviceId: "windows-delete-stop-failure", force: true, confirmDestructive: true },
         });
         expect(retryForceDelete.isError).not.toBe(true);
         expect(existsSync(failCreated.device.helper.scratchDir)).toBe(false);

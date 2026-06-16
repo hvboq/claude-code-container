@@ -1604,9 +1604,16 @@ Required hardening before treating the design as production-ready:
   physical lab bench health checks that correlate attached Android/iOS records
   with lease locks and bounded host inventory diagnostics without starting
   devices or brokers.
-- Classify destructive actions and require policy gates for AVD/simulator
-  deletion, simulator erase, app uninstall, app-data clearing, snapshot
-  restore/delete, force delete, and device network/system changes.
+- Destructive action policy gates are implemented in the device-lab MCP server
+  before direct backend or broker routing. Calls that delete real AVD/simulator
+  resources, erase/reset app or simulator state, uninstall apps, clear app
+  data, restore/delete snapshots, force-delete devices, or change mobile
+  network/system state must include `confirmDestructive=true`. Denials return
+  a structured `destructive-action-confirmation-required` policy payload naming
+  the required field and classified actions; read/status/screenshot/navigation
+  tools remain ungated. Raw broker Appium requests that proxy uninstall,
+  `pm clear`, or network/system shell changes use the same confirmation
+  contract.
 - Normalize target status responses across virtual devices, physical devices,
   X11 current display, Windows Sandbox, and macOS VM with `targetKind`,
   `creatable`, `attachable`, `runtimeState`, `readiness`, `leaseState`, and
