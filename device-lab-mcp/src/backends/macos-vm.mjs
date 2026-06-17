@@ -82,6 +82,8 @@ export function macosBackend() {
             "device_cursor_position",
             "device_window_list",
             "device_accessibility_snapshot",
+            "device_base_image_create",
+            "device_base_image_clone",
             "device_image_create",
             "device_image_clone",
             "device_snapshot_create",
@@ -177,7 +179,7 @@ export function macosProviderPlan(device, discovery = macosDiscovery()) {
         deleteCommand: catalog && command ? { command, args: catalog.deleteArgs(instance) } : null,
         implemented: catalog?.name === "tart" ? [
             "base-image-create",
-            "image-clone",
+            "base-image-clone",
             "snapshot-clone",
             "snapshot-restore",
             "snapshot-delete",
@@ -729,10 +731,11 @@ export async function handleMacosTool(name, args) {
             });
         }
 
+        case "device_base_image_create":
         case "device_image_create": {
             const { backend = "macos-vm", name: deviceName, deviceId, sourceImage, provider = "auto", memoryMb = 4096, cpus = 4, sshHost, sshPort = 22, sshUser, sshKeyPath } = args;
             if (backend !== "macos-vm") return undefined;
-            if (!sourceImage) return textResult(false, "device_image_create requires sourceImage");
+            if (!sourceImage) return textResult(false, `${name} requires sourceImage`);
 
             const id = deviceId || macosDeviceId(deviceName);
             const devices = readMacosDevices();
@@ -771,13 +774,21 @@ export async function handleMacosTool(name, args) {
             };
             devices.push(created);
             writeMacosDevices(devices);
-            return jsonResult({ device: deviceWithPlan(created), stdout: r.stdout, stderr: r.stderr, status: r.status });
+            return jsonResult({
+                operation: "base-image-create",
+                compatibilityTool: name === "device_image_create" ? "device_base_image_create" : null,
+                device: deviceWithPlan(created),
+                stdout: r.stdout,
+                stderr: r.stderr,
+                status: r.status,
+            });
         }
 
+        case "device_base_image_clone":
         case "device_image_clone": {
             const { backend = "macos-vm", name: deviceName, deviceId, sourceDeviceId, sourceImage, provider = "auto", memoryMb = 4096, cpus = 4, sshHost, sshPort = 22, sshUser, sshKeyPath, force = false } = args;
             if (backend !== "macos-vm") return undefined;
-            if (!sourceDeviceId && !sourceImage) return textResult(false, "device_image_clone requires sourceDeviceId or sourceImage");
+            if (!sourceDeviceId && !sourceImage) return textResult(false, `${name} requires sourceDeviceId or sourceImage`);
 
             const sourceDevice = sourceDeviceId ? findMacosDevice(sourceDeviceId) : null;
             if (sourceDeviceId && !sourceDevice) return textResult(false, `Unknown source macOS device: ${sourceDeviceId}`);
@@ -831,7 +842,14 @@ export async function handleMacosTool(name, args) {
                 clonedAt: new Date().toISOString(),
             };
             writeMacosDevices([...readMacosDevices(), cloned]);
-            return jsonResult({ device: deviceWithPlan(cloned), stdout: r.stdout, stderr: r.stderr, status: r.status });
+            return jsonResult({
+                operation: "base-image-clone",
+                compatibilityTool: name === "device_image_clone" ? "device_base_image_clone" : null,
+                device: deviceWithPlan(cloned),
+                stdout: r.stdout,
+                stderr: r.stderr,
+                status: r.status,
+            });
         }
 
         case "device_create": {

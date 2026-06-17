@@ -58,6 +58,8 @@ describe("device-lab MCP foundation and definitions", () => {
         expect(names).toContain("device_accessibility_snapshot");
         expect(names).toContain("device_image_create");
         expect(names).toContain("device_image_clone");
+        expect(names).toContain("device_base_image_create");
+        expect(names).toContain("device_base_image_clone");
         expect(names).toContain("device_snapshot_create");
         expect(names).toContain("device_snapshot_restore");
         expect(names).toContain("device_snapshot_delete");
@@ -485,7 +487,12 @@ describe("device-lab MCP foundation and definitions", () => {
         const macosBackend = payload.backends?.find((backend) => backend.name === "macos-vm");
         expect(macosBackend?.status).toBe("missing-prerequisites");
         expect(macosBackend?.capabilities).toContain("device_inventory");
-        expect(macosBackend?.capabilities).toEqual(expect.arrayContaining(["device_window_list", "device_accessibility_snapshot"]));
+        expect(macosBackend?.capabilities).toEqual(expect.arrayContaining([
+            "device_window_list",
+            "device_accessibility_snapshot",
+            "device_base_image_create",
+            "device_base_image_clone",
+        ]));
     });
 
     it("reports real-device wireless missing prerequisites without environment configuration", { timeout: TIMEOUT }, async () => {

@@ -210,14 +210,15 @@ as the lab host and run Windows Sandbox, Android Emulator, and CCC inside that
 lab; do not treat Windows Sandbox itself as the privileged orchestration host
 for nested providers.
 
-Running the lab MCP inside a Linux container is allowed only for an
-explicit lab-runner profile, not for the default CCC agent container. That
-profile may receive `/dev/kvm`, TAP/user-mode networking, and a bounded VM image
-workspace so it can launch Linux or Android-capable VMs from inside the
-container. It still must not receive broad host mounts, Docker socket access, or
-host shell access. If KVM/nested virtualization is unavailable, the same
-lab MCP should degrade to a remote/disposable lab provider instead of
-falling back to slow or privileged host control.
+Running the lab MCP inside a Linux container is allowed when CCC has configured
+the container with the bounded VM contract. The ordinary project container and
+the built-in `lab-runner` profile can both receive the per-container lab-state
+volume, `CCC_LAB_*` diagnostics, and `/dev/kvm` only when the host/runtime passes
+the native non-rootless KVM gates. They still must not receive broad host mounts,
+`--privileged`, host TUN/TAP exposure, or host shell access. If KVM/nested
+virtualization is unavailable, the same lab MCP should degrade to an
+unsupported/remote/disposable lab provider instead of falling back to slow or
+privileged host control.
 
 Lab-runner container profile status:
 - `lab-runner` is a built-in CCC profile, so it can be selected without creating
@@ -716,10 +717,14 @@ Required common tools:
       control channel is available.
     - Windows Sandbox implements these through the guest helper file channel.
 
-14. `device_image_create` / `device_image_clone`
-    - Creates and clones owner-scoped VM images where supported.
+14. `device_base_image_create` / `device_base_image_clone`
+    - Creates and clones owner-scoped VM base-image/device definitions where
+      supported.
     - macOS Tart uses provider clone operations to create a stopped device
-      definition from a base image or existing owned provider instance.
+      definition from a provider base image or existing owned provider
+      instance.
+    - `device_image_create` / `device_image_clone` remain compatibility aliases
+      for existing callers and report the matching base-image operation.
     - Unsupported macOS VM providers must return explicit diagnostics.
 
 15. `device_snapshot_create` / `device_snapshot_restore` /
@@ -1395,13 +1400,14 @@ Foundation status:
   macOS VM devices.
 - Tests verify Linux-host missing diagnostics and fake `tart` provider
   start/stop/delete behavior without requiring a real macOS host or VM image.
-- Tart-backed VM image create/clone/snapshot operations are implemented through
-  owner-scoped provider clones. Deleting managed Tart image/clone definitions
-  deletes their provider instances after refusing running devices unless
-  `force=true`; forced delete stops the VM first, and provider delete failures
-  preserve owner state so cleanup can be retried. Successful snapshot/recovery
-  candidate deletions are removed from state immediately, so a later partial
-  delete failure does not block retry cleanup of remaining Tart resources.
+- Tart-backed VM base-image create/clone aliases and snapshot operations are
+  implemented through owner-scoped provider clones. Deleting managed Tart
+  base-image/clone definitions deletes their provider instances after refusing
+  running devices unless `force=true`; forced delete stops the VM first, and
+  provider delete failures preserve owner state so cleanup can be retried.
+  Successful snapshot/recovery candidate deletions are removed from state
+  immediately, so a later partial delete failure does not block retry cleanup of
+  remaining Tart resources.
 - SSH-configured macOS VM starts now generate an owner-scoped
   `ccc-guest-helper.sh`, copy it to `/tmp/ccc-<device-id>-guest-helper.sh`
   with `scp`, and verify it with `chmod 700 ... && ... status` over SSH after
@@ -1592,12 +1598,11 @@ Required hardening before treating the design as production-ready:
   `lab_open_session`, `lab_list_targets`, and `lab_probe_readiness`.
   VM/container/cloud provider details stay behind that contract, and device
   interaction stays in `device-lab-mcp`.
-- Add an opt-in CCC `lab-runner` container profile for hosts/runtimes that can
-  safely expose nested virtualization into a container. The default CCC agent
-  container must remain unprivileged. The lab-runner profile may mount `/dev/kvm`
-  and a durable lab state volume only when explicitly selected and supported,
-  and must report unsupported diagnostics rather than falling back to unsafe
-  host control.
+- Add bounded CCC container VM configuration for hosts/runtimes that can safely
+  expose nested virtualization into a container. The ordinary project container
+  and the built-in `lab-runner` profile may mount `/dev/kvm` and durable lab
+  state only when supported; both must report unsupported diagnostics rather
+  than falling back to unsafe host control.
 - Container-native VM lab provider baseline is implemented behind the `lab-mcp`
   provider contract and `lab-runner` profile. Bounded local lab-state workspace
   sync, artifact export policy, reboot, target listing, and baseline metadata
@@ -1658,8 +1663,6 @@ Required hardening before treating the design as production-ready:
   `attachable`, `runtimeState`, `readiness`, `leaseState`, and `sessionState`.
 
 Deferred cleanup:
-- Reconcile `device_image_*` terminology with lab provider base-image and
-  snapshot terminology.
 - Keep fake-provider CI as the default and add opt-in real-lab smoke tests for
   Windows/macOS/iOS/Android provider verification.
 - Retire standalone `x11-display` only after compatibility coverage proves the

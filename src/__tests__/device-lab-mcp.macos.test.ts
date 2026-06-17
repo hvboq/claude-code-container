@@ -41,7 +41,7 @@ describe("macOS VM backend with fake Tart provider", () => {
         expect(created.device.providerPlan.startCommand.args).toEqual(["run", created.device.providerPlan.providerInstance]);
         expect(created.device.providerPlan.helper.workspaceDir).toContain("macos-fake-tart");
         expect(created.device.providerPlan.helper.remoteScriptPath).toBe("/tmp/ccc-macos-fake-tart-guest-helper.sh");
-        expect(created.device.providerPlan.implemented).toEqual(expect.arrayContaining(["image-clone", "snapshot-clone", "provider-delete"]));
+        expect(created.device.providerPlan.implemented).toEqual(expect.arrayContaining(["base-image-clone", "snapshot-clone", "provider-delete"]));
         expect(created.device.providerPlan.deferred).toEqual([]);
         expect(existsSync(created.device.providerPlan.helper.hostHelperScript)).toBe(false);
         expect(readFileSync(logPath, { encoding: "utf-8", flag: "a+" })).not.toContain("tart run");
@@ -111,7 +111,7 @@ describe("macOS VM backend with fake Tart provider", () => {
         ]));
         expect(readFileSync(logPath, { encoding: "utf-8", flag: "a+" })).not.toContain("tart run");
 
-        const imageCreate = await handleMacosTool("device_image_create", {
+        const imageCreate = await handleMacosTool("device_base_image_create", {
             backend: "macos-vm",
             name: "Base Image",
             sourceImage: "ghcr.io/example/macos-base:latest",
@@ -121,8 +121,12 @@ describe("macOS VM backend with fake Tart provider", () => {
         });
         expect(imageCreate?.isError).not.toBe(true);
         const imageCreated = JSON.parse(((imageCreate?.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
+            operation: string;
+            compatibilityTool: string | null;
             device: { id: string; provider: string; providerInstance: string; imageSource: string; provisioning: string };
         };
+        expect(imageCreated.operation).toBe("base-image-create");
+        expect(imageCreated.compatibilityTool).toBeNull();
         expect(imageCreated.device).toEqual(expect.objectContaining({
             id: "macos-base-image",
             provider: "tart",
@@ -131,15 +135,19 @@ describe("macOS VM backend with fake Tart provider", () => {
         }));
         expect(imageCreated.device.providerInstance).toContain("macos-base-image");
 
-        const imageClone = await handleMacosTool("device_image_clone", {
+        const imageClone = await handleMacosTool("device_base_image_clone", {
             backend: "macos-vm",
             name: "Base Clone",
             sourceDeviceId: "macos-base-image",
         });
         expect(imageClone?.isError).not.toBe(true);
         const imageCloned = JSON.parse(((imageClone?.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
+            operation: string;
+            compatibilityTool: string | null;
             device: { id: string; provider: string; providerInstance: string; clonedFrom: { deviceId: string; providerInstance: string }; provisioning: string };
         };
+        expect(imageCloned.operation).toBe("base-image-clone");
+        expect(imageCloned.compatibilityTool).toBeNull();
         expect(imageCloned.device).toEqual(expect.objectContaining({
             id: "macos-base-clone",
             provider: "tart",
@@ -147,6 +155,48 @@ describe("macOS VM backend with fake Tart provider", () => {
         }));
         expect(imageCloned.device.clonedFrom.deviceId).toBe("macos-base-image");
         expect(imageCloned.device.clonedFrom.providerInstance).toBe(imageCreated.device.providerInstance);
+
+        const compatibilityImageCreate = await handleMacosTool("device_image_create", {
+            backend: "macos-vm",
+            name: "Compat Base",
+            sourceImage: "ghcr.io/example/macos-base:latest",
+            provider: "auto",
+        });
+        expect(compatibilityImageCreate?.isError).not.toBe(true);
+        const compatibilityImageCreated = JSON.parse(((compatibilityImageCreate?.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
+            operation: string;
+            compatibilityTool: string | null;
+            device: { id: string; provisioning: string };
+        };
+        expect(compatibilityImageCreated).toEqual(expect.objectContaining({
+            operation: "base-image-create",
+            compatibilityTool: "device_base_image_create",
+        }));
+        expect(compatibilityImageCreated.device).toEqual(expect.objectContaining({
+            id: "macos-compat-base",
+            provisioning: "image-created",
+        }));
+
+        const compatibilityImageClone = await handleMacosTool("device_image_clone", {
+            backend: "macos-vm",
+            name: "Compat Clone",
+            sourceDeviceId: "macos-compat-base",
+        });
+        expect(compatibilityImageClone?.isError).not.toBe(true);
+        const compatibilityImageCloned = JSON.parse(((compatibilityImageClone?.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
+            operation: string;
+            compatibilityTool: string | null;
+            device: { id: string; provisioning: string; clonedFrom: { deviceId: string } };
+        };
+        expect(compatibilityImageCloned).toEqual(expect.objectContaining({
+            operation: "base-image-clone",
+            compatibilityTool: "device_base_image_clone",
+        }));
+        expect(compatibilityImageCloned.device).toEqual(expect.objectContaining({
+            id: "macos-compat-clone",
+            provisioning: "image-cloned",
+        }));
+        expect(compatibilityImageCloned.device.clonedFrom.deviceId).toBe("macos-compat-base");
 
         const imageSnapshotForCascadeDelete = await handleMacosTool("device_snapshot_create", {
             deviceId: "macos-base-image",

@@ -47,6 +47,44 @@ const RUN_FLOW_INPUT_SCHEMA = {
     required: ["steps"],
 };
 
+const DEVICE_BASE_IMAGE_CREATE_INPUT_SCHEMA = {
+    type: "object",
+    properties: {
+        backend: { type: "string", enum: ["macos-vm"] },
+        name: { type: "string" },
+        deviceId: { type: "string" },
+        provider: { type: "string" },
+        sourceImage: { type: "string" },
+        memoryMb: { type: "number" },
+        cpus: { type: "number" },
+        sshHost: { type: "string" },
+        sshPort: { type: "number" },
+        sshUser: { type: "string" },
+        sshKeyPath: { type: "string" },
+    },
+    required: ["backend", "name", "sourceImage"],
+};
+
+const DEVICE_BASE_IMAGE_CLONE_INPUT_SCHEMA = {
+    type: "object",
+    properties: {
+        backend: { type: "string", enum: ["macos-vm"] },
+        name: { type: "string" },
+        deviceId: { type: "string" },
+        sourceDeviceId: { type: "string" },
+        sourceImage: { type: "string" },
+        provider: { type: "string" },
+        memoryMb: { type: "number" },
+        cpus: { type: "number" },
+        sshHost: { type: "string" },
+        sshPort: { type: "number" },
+        sshUser: { type: "string" },
+        sshKeyPath: { type: "string" },
+        force: { type: "boolean" },
+    },
+    required: ["backend", "name"],
+};
+
 export const TOOLS = [
     { name: "device_backends", description: "List device-lab backends, availability, and capabilities without starting devices", inputSchema: { type: "object", properties: {}, required: [] } },
     { name: "device_broker_status", description: "Inspect zero-configuration host broker contract, optionally probe or explicitly autolaunch the broker without starting devices", inputSchema: { type: "object", properties: { probe: { type: "boolean" }, autolaunch: { type: "boolean" }, shutdown: { type: "boolean" }, hostCandidates: { type: "array", items: { type: "string" }, maxItems: 8 }, launchHost: { type: "string" }, port: { type: "number" }, timeoutMs: { type: "number", minimum: 1, maximum: 2000 }, launchTimeoutMs: { type: "number", minimum: 1, maximum: 5000 } }, required: [] } },
@@ -86,8 +124,10 @@ export const TOOLS = [
     { name: "device_cursor_position", description: "Get the current cursor position on a desktop device where supported", inputSchema: { type: "object", properties: { deviceId: { type: "string" }, helperTimeoutMs: { type: "number" } }, required: ["deviceId"] } },
     { name: "device_window_list", description: "List visible desktop windows where supported", inputSchema: { type: "object", properties: { deviceId: { type: "string" }, helperTimeoutMs: { type: "number" } }, required: ["deviceId"] } },
     { name: "device_accessibility_snapshot", description: "Return a bounded desktop accessibility tree snapshot where supported", inputSchema: { type: "object", properties: { deviceId: { type: "string" }, maxDepth: { type: "number", minimum: 0, maximum: 8 }, maxNodes: { type: "number", minimum: 1, maximum: 1000 }, helperTimeoutMs: { type: "number" } }, required: ["deviceId"] } },
-    { name: "device_image_create", description: "Create an owner-scoped VM image/device from a provider source where supported", inputSchema: { type: "object", properties: { backend: { type: "string", enum: ["macos-vm"] }, name: { type: "string" }, deviceId: { type: "string" }, provider: { type: "string" }, sourceImage: { type: "string" }, memoryMb: { type: "number" }, cpus: { type: "number" }, sshHost: { type: "string" }, sshPort: { type: "number" }, sshUser: { type: "string" }, sshKeyPath: { type: "string" } }, required: ["backend", "name", "sourceImage"] } },
-    { name: "device_image_clone", description: "Clone an owner-scoped VM image/device where supported", inputSchema: { type: "object", properties: { backend: { type: "string", enum: ["macos-vm"] }, name: { type: "string" }, deviceId: { type: "string" }, sourceDeviceId: { type: "string" }, sourceImage: { type: "string" }, provider: { type: "string" }, memoryMb: { type: "number" }, cpus: { type: "number" }, sshHost: { type: "string" }, sshPort: { type: "number" }, sshUser: { type: "string" }, sshKeyPath: { type: "string" }, force: { type: "boolean" } }, required: ["backend", "name"] } },
+    { name: "device_base_image_create", description: "Create an owner-scoped macOS VM base-image clone from a provider image source", inputSchema: DEVICE_BASE_IMAGE_CREATE_INPUT_SCHEMA },
+    { name: "device_base_image_clone", description: "Clone an owner-scoped macOS VM base-image/device definition from a provider source or owned device", inputSchema: DEVICE_BASE_IMAGE_CLONE_INPUT_SCHEMA },
+    { name: "device_image_create", description: "Compatibility alias for device_base_image_create", inputSchema: DEVICE_BASE_IMAGE_CREATE_INPUT_SCHEMA },
+    { name: "device_image_clone", description: "Compatibility alias for device_base_image_clone", inputSchema: DEVICE_BASE_IMAGE_CLONE_INPUT_SCHEMA },
     { name: "device_snapshot_create", description: "Create an owner-scoped VM snapshot where supported", inputSchema: { type: "object", properties: { deviceId: { type: "string" }, snapshotName: { type: "string" }, force: { type: "boolean" } }, required: ["deviceId", "snapshotName"] } },
     { name: "device_snapshot_restore", description: "Restore an owner-scoped VM snapshot where supported", inputSchema: { type: "object", properties: { deviceId: { type: "string" }, snapshotName: { type: "string" }, snapshotId: { type: "string" }, force: { type: "boolean" }, ...CONFIRM_DESTRUCTIVE_PROPERTY }, required: ["deviceId"] } },
     { name: "device_snapshot_delete", description: "Delete an owner-scoped VM snapshot where supported", inputSchema: { type: "object", properties: { deviceId: { type: "string" }, snapshotName: { type: "string" }, snapshotId: { type: "string" }, ...CONFIRM_DESTRUCTIVE_PROPERTY }, required: ["deviceId"] } },
