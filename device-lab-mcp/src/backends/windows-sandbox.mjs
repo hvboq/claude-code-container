@@ -4,6 +4,7 @@ import { homedir } from "os";
 import { basename, dirname, join } from "path";
 import { commandPath, run } from "../commands.mjs";
 import { ownerId, slug } from "../context.mjs";
+import { validateLocalInputPath, validateLocalOutputPath } from "../policy/files.mjs";
 import { fail, jsonResult, textResult } from "../responses.mjs";
 import { findWindowsDevice, readWindowsDevices, updateWindowsDevice, writeWindowsDevices } from "../state/windows-state.mjs";
 
@@ -479,8 +480,10 @@ async function reconcileWindowsRecording(device, helperTimeoutMs = 1000) {
     if (!result.response.recording?.active) {
         if (result.response.recording?.archivePath && device.recording?.localPath) {
             const hostArchivePath = result.response.recording.hostArchivePath || helperOutputPath(result.helper, result.response.recording.archivePath, `${device.recording.sessionId}.zip`);
-            mkdirSync(dirname(device.recording.localPath), { recursive: true });
-            if (existsSync(hostArchivePath)) copyFileSync(hostArchivePath, device.recording.localPath);
+            const localPolicy = validateLocalOutputPath(device.recording.localPath, { label: "recording-local-path" });
+            if (!localPolicy.ok) return { device, statusCheck: localPolicy.message };
+            mkdirSync(dirname(localPolicy.path), { recursive: true });
+            if (existsSync(hostArchivePath)) copyFileSync(hostArchivePath, localPolicy.path);
         }
         const updated = updateWindowsDevice(device.id, (item) => ({
             ...item,
@@ -793,7 +796,10 @@ export async function handleWindowsTool(name, args) {
             }
             const sessionId = `recording-${randomUUID()}`;
             const resolvedLocalPath = localPath || windowsRecordingLocalPath(device);
-            mkdirSync(dirname(resolvedLocalPath), { recursive: true });
+            const localPolicy = validateLocalOutputPath(resolvedLocalPath, { label: "recording-local-path" });
+            if (!localPolicy.ok) return textResult(false, localPolicy.message);
+            const safeLocalPath = localPolicy.path;
+            mkdirSync(dirname(safeLocalPath), { recursive: true });
             const intervalMs = timeLimitSec && timeLimitSec < 30 ? 500 : 1000;
             const result = await windowsHelperRequest(device, "record_start", { sessionId, intervalMs, timeLimitSec: timeLimitSec || 0 }, helperTimeoutMs || 5000);
             if (result.error) return textResult(false, result.error);
@@ -802,7 +808,7 @@ export async function handleWindowsTool(name, args) {
                 active: true,
                 provider: "windows-helper-frame-archive",
                 sessionId,
-                localPath: resolvedLocalPath,
+                localPath: safeLocalPath,
                 remotePath: result.response.recording?.frameDir || null,
                 timeLimitSec: timeLimitSec || null,
                 startedAt: new Date().toISOString(),
@@ -820,8 +826,12 @@ export async function handleWindowsTool(name, args) {
             const device = findWindowsDevice(deviceId);
             if (!device) return undefined;
             if (!device.recording?.active) return textResult(false, `No Windows Sandbox recording active for ${deviceId}`);
-            const result = await windowsHelperRequest(device, "record_stop", { sessionId: device.recording.sessionId }, helperTimeoutMs || 10000);
             const previous = device.recording;
+            const resolvedLocalPath = localPath || previous.localPath || windowsRecordingLocalPath(device);
+            const localPolicy = validateLocalOutputPath(resolvedLocalPath, { label: "recording-local-path" });
+            if (!localPolicy.ok) return textResult(false, localPolicy.message);
+            const safeLocalPath = localPolicy.path;
+            const result = await windowsHelperRequest(device, "record_stop", { sessionId: device.recording.sessionId }, helperTimeoutMs || 10000);
             const updated = updateWindowsDevice(deviceId, (item) => ({
                 ...item,
                 recording: null,
@@ -830,15 +840,14 @@ export async function handleWindowsTool(name, args) {
             if (result.error) return textResult(false, `${result.error}. Windows Sandbox recording state cleared for ${deviceId}.`);
             if (!result.response.ok) return textResult(false, `${result.response.error || "Windows helper recording stop failed"}. Windows Sandbox recording state cleared for ${deviceId}.`);
             const hostArchivePath = result.response.recording?.hostArchivePath || helperOutputPath(result.helper, result.response.recording?.archivePath, `${previous.sessionId}.zip`);
-            const resolvedLocalPath = localPath || previous.localPath || windowsRecordingLocalPath(device);
-            mkdirSync(dirname(resolvedLocalPath), { recursive: true });
-            if (existsSync(hostArchivePath)) copyFileSync(hostArchivePath, resolvedLocalPath);
-            if (!existsSync(resolvedLocalPath)) return textResult(false, `Windows helper recording output missing: ${hostArchivePath}. Windows Sandbox recording state cleared for ${deviceId}.`);
+            mkdirSync(dirname(safeLocalPath), { recursive: true });
+            if (existsSync(hostArchivePath)) copyFileSync(hostArchivePath, safeLocalPath);
+            if (!existsSync(safeLocalPath)) return textResult(false, `Windows helper recording output missing: ${hostArchivePath}. Windows Sandbox recording state cleared for ${deviceId}.`);
             return jsonResult({
                 deviceId,
                 stopped: true,
                 provider: "windows-helper-frame-archive",
-                recording: { ...previous, active: false, localPath: resolvedLocalPath, stoppedAt: new Date().toISOString() },
+                recording: { ...previous, active: false, localPath: safeLocalPath, stoppedAt: new Date().toISOString() },
                 device: updated,
                 helper: result.response.recording || null,
             });
@@ -848,31 +857,35 @@ export async function handleWindowsTool(name, args) {
             const { deviceId, localPath, remotePath, helperTimeoutMs } = args;
             const device = findWindowsDevice(deviceId);
             if (!device) return undefined;
+            const localPolicy = validateLocalInputPath(localPath, { label: "upload-local-path" });
+            if (!localPolicy.ok) return textResult(false, localPolicy.message);
             const helper = ensureHelperWorkspace(device);
             const uploadId = randomUUID();
             const uploadName = `${uploadId}-${basename(localPath).replace(/[^a-zA-Z0-9._-]/g, "_")}`;
             const hostUploadPath = join(helper.uploadsDir, uploadName);
-            copyFileSync(localPath, hostUploadPath);
+            copyFileSync(localPolicy.path, hostUploadPath);
             const result = await windowsHelperRequest(device, "upload", {
                 uploadPath: `${helper.guestUploadsDir}\\${uploadName}`,
                 remotePath,
             }, helperTimeoutMs);
             if (result.error) return textResult(false, result.error);
             if (!result.response.ok) return textResult(false, result.response.error || "Windows helper upload failed");
-            return jsonResult({ uploaded: { localPath, remotePath }, provider: "windows-helper", response: result.response });
+            return jsonResult({ uploaded: { localPath: localPolicy.path, remotePath }, provider: "windows-helper", response: result.response });
         }
 
         case "device_download": {
             const { deviceId, remotePath, localPath, helperTimeoutMs } = args;
             const device = findWindowsDevice(deviceId);
             if (!device) return undefined;
+            const localPolicy = validateLocalOutputPath(localPath, { label: "download-local-path" });
+            if (!localPolicy.ok) return textResult(false, localPolicy.message);
             const result = await windowsHelperRequest(device, "download", { remotePath }, helperTimeoutMs);
             if (result.error) return textResult(false, result.error);
             if (!result.response.ok) return textResult(false, result.response.error || "Windows helper download failed");
             const hostDownloadPath = result.response.hostDownloadPath || helperOutputPath(result.helper, result.response.downloadPath, `${result.response.id}-${windowsPathBasename(remotePath)}`);
             if (!existsSync(hostDownloadPath)) return textResult(false, `Windows helper download output missing: ${hostDownloadPath}`);
-            copyFileSync(hostDownloadPath, localPath);
-            return jsonResult({ downloaded: { remotePath, localPath }, provider: "windows-helper", response: result.response });
+            copyFileSync(hostDownloadPath, localPolicy.path);
+            return jsonResult({ downloaded: { remotePath, localPath: localPolicy.path }, provider: "windows-helper", response: result.response });
         }
 
         default:

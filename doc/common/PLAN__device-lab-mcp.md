@@ -1597,10 +1597,15 @@ Required hardening before treating the design as production-ready:
 - File and artifact policy is now centralized for `lab-mcp` workspace sync and
   artifact export: owner-scoped roots, path containment, symlink rejection,
   size/file-count limits, unsupported file-type rejection, and secret-looking
-  filename rejection are enforced before copying. Remaining policy work is to
-  reuse the same contract for device upload/download, recording `localPath`,
-  macOS VM SSH key paths, in-guest transfer channels, and secret content
-  scanning/redaction.
+  filename rejection are enforced before copying. `device-lab-mcp` direct
+  providers now reuse a local file path policy for device upload/download
+  local paths, recording `localPath`, and macOS VM `sshKeyPath` references:
+  invalid/control-character paths, symlink ancestors, symlink final paths,
+  secret-looking upload/output filenames, oversized upload sources, and unsafe
+  SSH key references are rejected before provider commands or local copies run.
+  Remaining policy work is richer secret content scanning/redaction and real
+  provider-specific in-guest transfer implementations behind the bounded lab
+  transport contract.
 - Physical Android/iOS lease TTL, heartbeat, and recovery semantics are
   implemented for broker and direct-provider lease stores. Leases include
   expiry metadata, current-owner heartbeat refresh, owner-scoped expired lease

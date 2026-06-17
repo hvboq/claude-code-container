@@ -1,6 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -421,6 +421,13 @@ exit 0
         expect(duplicateRecordStart.isError).toBe(true);
         expect((duplicateRecordStart.content as Array<{ text?: string }>)[0].text).toContain("Windows Sandbox recording already active");
 
+        const invalidRecordStop = await client.callTool({
+            name: "device_record_video_stop",
+            arguments: { deviceId: "windows-win-helper", localPath: join(homeDir, ".env"), helperTimeoutMs: 1000 },
+        });
+        expect(invalidRecordStop.isError).toBe(true);
+        expect((invalidRecordStop.content as Array<{ text?: string }>)[0].text).toContain("recording-local-path-secret-looking-file");
+
         const activeRecordStatus = await client.callTool({
             name: "device_record_video_status",
             arguments: { deviceId: "windows-win-helper" },
@@ -453,6 +460,37 @@ exit 0
         });
         expect(stopWithoutRecording.isError).toBe(true);
         expect((stopWithoutRecording.content as Array<{ text?: string }>)[0].text).toContain("No Windows Sandbox recording active");
+
+        const unsafeStatusPath = join(homeDir, "unsafe-status-recording.zip");
+        const unsafeStatusTarget = join(homeDir, "unsafe-status-target.zip");
+        const unsafeStatusRecordStart = await client.callTool({
+            name: "device_record_video_start",
+            arguments: { deviceId: "windows-win-helper", localPath: unsafeStatusPath, timeLimitSec: 1, helperTimeoutMs: 1000 },
+        });
+        expect(unsafeStatusRecordStart.isError).not.toBe(true);
+        writeFileSync(unsafeStatusTarget, "do-not-overwrite");
+        symlinkSync(unsafeStatusTarget, unsafeStatusPath);
+        forceInactiveRecordStatus = true;
+        const unsafeInactiveRecordStatus = await client.callTool({
+            name: "device_record_video_status",
+            arguments: { deviceId: "windows-win-helper", helperTimeoutMs: 1000 },
+        });
+        expect(unsafeInactiveRecordStatus.isError).not.toBe(true);
+        const unsafeInactivePayload = JSON.parse(((unsafeInactiveRecordStatus.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
+            helper: string;
+            recording: { active: boolean };
+        };
+        expect(unsafeInactivePayload.helper).toContain("recording-local-path-symlink-rejected");
+        expect(unsafeInactivePayload.recording).toEqual(expect.objectContaining({ active: true }));
+        expect(readFileSync(unsafeStatusTarget, "utf-8")).toBe("do-not-overwrite");
+        forceInactiveRecordStatus = false;
+        rmSync(unsafeStatusPath, { force: true });
+        const unsafeStatusRecordStop = await client.callTool({
+            name: "device_record_video_stop",
+            arguments: { deviceId: "windows-win-helper", helperTimeoutMs: 1000 },
+        });
+        expect(unsafeStatusRecordStop.isError).not.toBe(true);
+        expect(readFileSync(unsafeStatusPath, "utf-8")).toBe("fakezip");
 
         const boundedRecordStart = await client.callTool({
             name: "device_record_video_start",

@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs";
+import { join } from "path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { handleMacosTool } from "../../device-lab-mcp/src/backends/macos-vm.mjs";
 import { cleanupFakeMacosMcpContext, createFakeMacosMcpContext, type FakeMacosMcpContext } from "./helpers/fake-macos-mcp-fixture.js";
@@ -6,10 +7,12 @@ import { cleanupFakeMacosMcpContext, createFakeMacosMcpContext, type FakeMacosMc
 describe("macOS VM backend with fake Tart provider", () => {
     let context: FakeMacosMcpContext;
     let logPath: string;
+    let homeDir: string;
 
     beforeAll(() => {
         context = createFakeMacosMcpContext();
         logPath = context.logPath;
+        homeDir = context.homeDir;
     });
 
     afterAll(() => {
@@ -42,6 +45,50 @@ describe("macOS VM backend with fake Tart provider", () => {
         expect(created.device.providerPlan.deferred).toEqual([]);
         expect(existsSync(created.device.providerPlan.helper.hostHelperScript)).toBe(false);
         expect(readFileSync(logPath, { encoding: "utf-8", flag: "a+" })).not.toContain("tart run");
+
+        const sshKey = join(homeDir, "id_ed25519");
+        const sshKeyLink = join(homeDir, "linked-key");
+        writeFileSync(sshKey, "private-key");
+        symlinkSync(sshKey, sshKeyLink);
+        const symlinkKeyCreate = await handleMacosTool("device_create", {
+            backend: "macos-vm",
+            name: "Symlink Key",
+            provider: "auto",
+            sshHost: "127.0.0.1",
+            sshPort: 2222,
+            sshUser: "ccc",
+            sshKeyPath: sshKeyLink,
+        });
+        expect(symlinkKeyCreate?.isError).toBe(true);
+        expect((symlinkKeyCreate?.content as Array<{ text?: string }>)[0].text).toContain("ssh-key-path-symlink-rejected");
+
+        const mutableSshKey = join(homeDir, "mutable-id-ed25519");
+        const mutableSshKeyTarget = join(homeDir, "mutable-id-ed25519-target");
+        writeFileSync(mutableSshKey, "private-key");
+        writeFileSync(mutableSshKeyTarget, "private-key-target");
+        const mutableKeyCreate = await handleMacosTool("device_create", {
+            backend: "macos-vm",
+            name: "Mutable Key",
+            provider: "auto",
+            sshHost: "127.0.0.1",
+            sshPort: 2222,
+            sshUser: "ccc",
+            sshKeyPath: mutableSshKey,
+        });
+        expect(mutableKeyCreate?.isError).not.toBe(true);
+        rmSync(mutableSshKey, { force: true });
+        symlinkSync(mutableSshKeyTarget, mutableSshKey);
+        const mutableKeyExec = await handleMacosTool("device_exec", {
+            deviceId: "macos-mutable-key",
+            command: "whoami",
+        });
+        expect(mutableKeyExec?.isError).toBe(true);
+        expect((mutableKeyExec?.content as Array<{ text?: string }>)[0].text).toContain("ssh-key-path-symlink-rejected");
+        const logBeforeMutableKeyStart = readFileSync(logPath, "utf-8");
+        const mutableKeyStart = await handleMacosTool("device_start", { deviceId: "macos-mutable-key" });
+        expect(mutableKeyStart?.isError).toBe(true);
+        expect((mutableKeyStart?.content as Array<{ text?: string }>)[0].text).toContain("ssh-key-path-symlink-rejected");
+        expect(readFileSync(logPath, "utf-8").slice(logBeforeMutableKeyStart.length)).not.toContain("tart run");
 
         const inventory = await handleMacosTool("device_inventory", { backend: "macos-vm" });
         expect(inventory?.isError).not.toBe(true);

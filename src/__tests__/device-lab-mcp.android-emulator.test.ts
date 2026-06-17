@@ -367,9 +367,12 @@ describe("device-lab MCP Android emulator lifecycle with fake SDK", () => {
         expect(dumpPayload.source).toContain("<hierarchy>");
         expect(dumpPayload.remotePath).toContain("android-pixel-owned");
 
+        const localUploadPath = join(homeDir, "android-local.txt");
+        const localDownloadPath = join(homeDir, "android-remote.txt");
+        writeFileSync(localUploadPath, "android local");
         const fileAndAppCalls = [
-            ["device_upload", { deviceId: "android-pixel-owned", localPath: "/tmp/local.txt", remotePath: "/sdcard/local.txt" }],
-            ["device_download", { deviceId: "android-pixel-owned", remotePath: "/sdcard/remote.txt", localPath: "/tmp/remote.txt" }],
+            ["device_upload", { deviceId: "android-pixel-owned", localPath: localUploadPath, remotePath: "/sdcard/local.txt" }],
+            ["device_download", { deviceId: "android-pixel-owned", remotePath: "/sdcard/remote.txt", localPath: localDownloadPath }],
             ["device_install_app", { deviceId: "android-pixel-owned", path: "/tmp/Test.apk" }],
             ["device_launch_app", { deviceId: "android-pixel-owned", packageName: "com.example.test" }],
             ["device_launch_app", { deviceId: "android-pixel-owned", component: "com.example.test/.MainActivity" }],
@@ -384,6 +387,15 @@ describe("device-lab MCP Android emulator lifecycle with fake SDK", () => {
             const action = await client.callTool({ name, arguments: callArgs });
             expect(action.isError).not.toBe(true);
         }
+
+        const secretUploadPath = join(homeDir, ".env");
+        writeFileSync(secretUploadPath, "TOKEN=secret");
+        const rejectedSecretUpload = await client.callTool({
+            name: "device_upload",
+            arguments: { deviceId: "android-pixel-owned", localPath: secretUploadPath, remotePath: "/sdcard/.env" },
+        });
+        expect(rejectedSecretUpload.isError).toBe(true);
+        expect((rejectedSecretUpload.content as Array<{ text?: string }>)[0].text).toContain("upload-local-path-secret-looking-file");
 
         const deleteWhileRunning = await client.callTool({
             name: "device_delete",
@@ -464,8 +476,8 @@ describe("device-lab MCP Android emulator lifecycle with fake SDK", () => {
         expect(log).toContain("adb -s emulator-5582 shell screenrecord --time-limit 5 /sdcard/stop-cleanup-recording.mp4");
         expect(log).toContain("adb -s emulator-5582 shell uiautomator dump /sdcard/window-android-pixel-owned.xml");
         expect(log).toContain("adb -s emulator-5582 exec-out cat /sdcard/window-android-pixel-owned.xml");
-        expect(log).toContain("adb -s emulator-5582 push /tmp/local.txt /sdcard/local.txt");
-        expect(log).toContain("adb -s emulator-5582 pull /sdcard/remote.txt /tmp/remote.txt");
+        expect(log).toContain(`adb -s emulator-5582 push ${localUploadPath} /sdcard/local.txt`);
+        expect(log).toContain(`adb -s emulator-5582 pull /sdcard/remote.txt ${localDownloadPath}`);
         expect(log).toContain("adb -s emulator-5582 install -r /tmp/Test.apk");
         expect(log).toContain("adb -s emulator-5582 shell monkey -p com.example.test 1");
         expect(log).toContain("adb -s emulator-5582 shell am start -n com.example.test/.MainActivity");

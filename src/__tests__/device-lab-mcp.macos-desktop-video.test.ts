@@ -243,6 +243,15 @@ describe("macOS VM desktop helper and video tools with fake Tart provider", () =
         expect(duplicateRecordStart?.isError).toBe(true);
         expect((duplicateRecordStart?.content as Array<{ text?: string }>)[0].text).toContain("macOS VM recording already active");
 
+        const logBeforeInvalidRecordStop = readFileSync(logPath, "utf-8");
+        const invalidRecordStop = await handleMacosTool("device_record_video_stop", {
+            deviceId: "macos-fake-tart",
+            localPath: join(homeDir, ".env"),
+        });
+        expect(invalidRecordStop?.isError).toBe(true);
+        expect((invalidRecordStop?.content as Array<{ text?: string }>)[0].text).toContain("recording-local-path-secret-looking-file");
+        expect(readFileSync(logPath, "utf-8").slice(logBeforeInvalidRecordStop.length)).toBe("");
+
         const activeRecordStatus = await handleMacosTool("device_record_video_status", { deviceId: "macos-fake-tart" });
         expect(activeRecordStatus?.isError).not.toBe(true);
         expect(JSON.parse(((activeRecordStatus?.content as Array<{ text?: string }>)[0].text ?? "{}")).recording).toEqual(expect.objectContaining({

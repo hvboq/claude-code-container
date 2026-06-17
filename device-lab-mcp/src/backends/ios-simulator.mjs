@@ -5,6 +5,7 @@ import { homedir, tmpdir } from "os";
 import { dirname, isAbsolute, join, normalize } from "path";
 import { commandPath, localBinPath, run, runWithInput, runWithTimeout } from "../commands.mjs";
 import { ownerId, slug } from "../context.mjs";
+import { validateLocalInputPath, validateLocalOutputPath } from "../policy/files.mjs";
 import { fail, jsonResult, textResult } from "../responses.mjs";
 import { findIosDevice, readIosDevices, updateIosDevice, writeIosDevices } from "../state/ios-state.mjs";
 
@@ -766,9 +767,12 @@ export async function handleIosTool(name, args) {
             if (!discovery.available) return missingPrereqResult(discovery);
 
             const resolvedLocalPath = localPath || iosRecordingLocalPath(device);
+            const localPolicy = validateLocalOutputPath(resolvedLocalPath, { label: "recording-local-path" });
+            if (!localPolicy.ok) return textResult(false, localPolicy.message);
+            const safeLocalPath = localPolicy.path;
             mkdirSync(iosRecordingDir(device), { recursive: true });
-            mkdirSync(dirname(resolvedLocalPath), { recursive: true });
-            const child = spawn(discovery.xcrun, ["simctl", "io", simctlTarget(device), "recordVideo", resolvedLocalPath], {
+            mkdirSync(dirname(safeLocalPath), { recursive: true });
+            const child = spawn(discovery.xcrun, ["simctl", "io", simctlTarget(device), "recordVideo", safeLocalPath], {
                 detached: true,
                 stdio: "ignore",
                 env: process.env,
@@ -781,7 +785,7 @@ export async function handleIosTool(name, args) {
                 active: true,
                 provider: "simctl-recordVideo",
                 pid: child.pid,
-                localPath: resolvedLocalPath,
+                localPath: safeLocalPath,
                 startedAt: now(),
             };
             const updated = updateIosDevice(deviceId, (item) => ({
@@ -798,13 +802,16 @@ export async function handleIosTool(name, args) {
             if (!device) return undefined;
             if (!device.recording?.active) return textResult(false, `No iOS Simulator recording active for ${deviceId}`);
 
+            const previous = device.recording;
+            const resolvedLocalPath = previous.localPath || localPath || iosRecordingLocalPath(device);
+            const localPolicy = validateLocalOutputPath(resolvedLocalPath, { label: "recording-local-path" });
+            if (!localPolicy.ok) return textResult(false, localPolicy.message);
+            const safeLocalPath = localPolicy.path;
             if (device.recording.pid) {
                 try { process.kill(device.recording.pid, "SIGINT"); } catch { /* ignore stale recorder */ }
                 const exited = await waitForProcessExit(device.recording.pid, 3000);
                 if (!exited) return textResult(false, `iOS Simulator recording did not exit within 3000ms for ${deviceId}; state remains active.`);
             }
-            const previous = device.recording;
-            const resolvedLocalPath = previous.localPath || localPath || iosRecordingLocalPath(device);
             const updated = updateIosDevice(deviceId, (item) => ({
                 ...item,
                 recording: null,
@@ -814,7 +821,7 @@ export async function handleIosTool(name, args) {
                 deviceId,
                 stopped: true,
                 provider: "simctl-recordVideo",
-                recording: { ...previous, active: false, localPath: resolvedLocalPath, stoppedAt: now() },
+                recording: { ...previous, active: false, localPath: safeLocalPath, stoppedAt: now() },
                 device: updated,
             });
         }
@@ -826,7 +833,8 @@ export async function handleIosTool(name, args) {
             if (!isOwnedSimulatorName(device.simulatorName)) return textResult(false, `Refusing iOS Simulator upload for non-owned simulator name: ${device.simulatorName}`);
             if (!bundleId) return textResult(false, "iOS Simulator upload requires bundleId to resolve an app container");
             if (!localPath || !remotePath) return textResult(false, "iOS Simulator upload requires localPath and remotePath");
-            if (!existsSync(localPath)) return textResult(false, `iOS Simulator upload localPath does not exist: ${localPath}`);
+            const localPolicy = validateLocalInputPath(localPath, { label: "upload-local-path" });
+            if (!localPolicy.ok) return textResult(false, localPolicy.message);
 
             const discovery = iosDiscovery();
             if (!discovery.available) return missingPrereqResult(discovery);
@@ -838,9 +846,9 @@ export async function handleIosTool(name, args) {
             if (target.error) return textResult(false, target.error);
             const containment = ensureContainerPathForWrite(container.containerRoot, target.path);
             if (containment.error) return textResult(false, containment.error);
-            copyFileSync(localPath, target.path);
+            copyFileSync(localPolicy.path, target.path);
             return jsonResult({
-                uploaded: { localPath, remotePath: target.relativePath, bundleId, containerType: type },
+                uploaded: { localPath: localPolicy.path, remotePath: target.relativePath, bundleId, containerType: type },
                 containerRoot: container.containerRoot,
                 provider: "simctl-app-container",
             });
@@ -853,6 +861,8 @@ export async function handleIosTool(name, args) {
             if (!isOwnedSimulatorName(device.simulatorName)) return textResult(false, `Refusing iOS Simulator download for non-owned simulator name: ${device.simulatorName}`);
             if (!bundleId) return textResult(false, "iOS Simulator download requires bundleId to resolve an app container");
             if (!remotePath || !localPath) return textResult(false, "iOS Simulator download requires remotePath and localPath");
+            const localPolicy = validateLocalOutputPath(localPath, { label: "download-local-path" });
+            if (!localPolicy.ok) return textResult(false, localPolicy.message);
 
             const discovery = iosDiscovery();
             if (!discovery.available) return missingPrereqResult(discovery);
@@ -865,10 +875,10 @@ export async function handleIosTool(name, args) {
             if (!existsSync(source.path)) return textResult(false, `iOS Simulator download remotePath does not exist in app container: ${source.relativePath}`);
             const containment = ensureContainerPathForRead(container.containerRoot, source.path);
             if (containment.error) return textResult(false, containment.error);
-            mkdirSync(dirname(localPath), { recursive: true });
-            copyFileSync(source.path, localPath);
+            mkdirSync(dirname(localPolicy.path), { recursive: true });
+            copyFileSync(source.path, localPolicy.path);
             return jsonResult({
-                downloaded: { remotePath: source.relativePath, localPath, bundleId, containerType: type },
+                downloaded: { remotePath: source.relativePath, localPath: localPolicy.path, bundleId, containerType: type },
                 containerRoot: container.containerRoot,
                 provider: "simctl-app-container",
             });

@@ -1,5 +1,6 @@
 import { commandPath, run } from "../commands.mjs";
 import { ownerId, slug } from "../context.mjs";
+import { validateLocalInputPath, validateLocalOutputPath, validateLocalReferencePath } from "../policy/files.mjs";
 import { fail, jsonResult, textResult } from "../responses.mjs";
 import { findMacosDevice, readMacosDevices, updateMacosDevice, writeMacosDevices } from "../state/macos-state.mjs";
 import { spawn } from "child_process";
@@ -217,6 +218,10 @@ function macosSshConfig({ sshHost, sshPort = 22, sshUser, sshKeyPath }) {
         user: sshUser,
         keyPath: sshKeyPath || null,
     } : null;
+}
+
+function validateMacosSshKeyPath(sshKeyPath) {
+    return validateLocalReferencePath(sshKeyPath, { label: "ssh-key-path" });
 }
 
 function macosDeviceDefinition({ id, name, provider, image, memoryMb, cpus, ssh, extra = {} }) {
@@ -590,6 +595,22 @@ function provisionMacosGuestHelper(device) {
             },
         };
     }
+    const keyPolicy = validateMacosSshKeyPath(device.ssh?.keyPath);
+    if (!keyPolicy.ok) {
+        return {
+            ok: false,
+            error: keyPolicy.message,
+            provisioning: {
+                status: "failed",
+                provider: "ssh-key-policy",
+                detail: keyPolicy.message,
+                updatedAt: new Date().toISOString(),
+            },
+        };
+    }
+    if (device.ssh?.keyPath && keyPolicy.path !== device.ssh.keyPath) {
+        device.ssh = { ...device.ssh, keyPath: keyPolicy.path };
+    }
     const discovery = sshDiscovery();
     if (!discovery.available) {
         return {
@@ -667,6 +688,11 @@ function provisionMacosGuestHelper(device) {
 function sshBridge(device, toolName) {
     const target = sshTarget(device);
     if (!target) return { error: helperRequiredResult(device, toolName) };
+    const keyPolicy = validateMacosSshKeyPath(device.ssh?.keyPath);
+    if (!keyPolicy.ok) return { error: textResult(false, keyPolicy.message) };
+    if (device.ssh?.keyPath && keyPolicy.path !== device.ssh.keyPath) {
+        device.ssh = { ...device.ssh, keyPath: keyPolicy.path };
+    }
     const discovery = sshDiscovery();
     if (!discovery.available) {
         return { error: textResult(false, `macOS VM SSH bridge missing prerequisites: ${discovery.missing.join(", ")}`) };
@@ -712,8 +738,10 @@ export async function handleMacosTool(name, args) {
             if (devices.some((device) => device.id === id)) {
                 return textResult(false, `Device already exists for this owner: ${id}`);
             }
+            const sshKeyPolicy = validateMacosSshKeyPath(sshKeyPath);
+            if (!sshKeyPolicy.ok) return textResult(false, sshKeyPolicy.message);
 
-            const ssh = macosSshConfig({ sshHost, sshPort, sshUser, sshKeyPath });
+            const ssh = macosSshConfig({ sshHost, sshPort, sshUser, sshKeyPath: sshKeyPolicy.path });
             const device = macosDeviceDefinition({
                 id,
                 name: deviceName,
@@ -762,8 +790,10 @@ export async function handleMacosTool(name, args) {
             if (devices.some((device) => device.id === id)) {
                 return textResult(false, `Device already exists for this owner: ${id}`);
             }
+            const sshKeyPolicy = validateMacosSshKeyPath(sshKeyPath);
+            if (!sshKeyPolicy.ok) return textResult(false, sshKeyPolicy.message);
 
-            const ssh = macosSshConfig({ sshHost, sshPort, sshUser, sshKeyPath });
+            const ssh = macosSshConfig({ sshHost, sshPort, sshUser, sshKeyPath: sshKeyPolicy.path });
             const device = macosDeviceDefinition({
                 id,
                 name: deviceName,
@@ -812,6 +842,8 @@ export async function handleMacosTool(name, args) {
             if (devices.some((device) => device.id === id)) {
                 return textResult(false, `Device already exists for this owner: ${id}`);
             }
+            const sshKeyPolicy = validateMacosSshKeyPath(sshKeyPath);
+            if (!sshKeyPolicy.ok) return textResult(false, sshKeyPolicy.message);
 
             const device = {
                 id,
@@ -829,9 +861,9 @@ export async function handleMacosTool(name, args) {
                     host: sshHost,
                     port: sshPort,
                     user: sshUser,
-                    keyPath: sshKeyPath || null,
+                    keyPath: sshKeyPolicy.path,
                 } : null,
-                helper: macosHelperMetadata({ id, ssh: sshHost && sshUser ? { host: sshHost, port: sshPort, user: sshUser, keyPath: sshKeyPath || null } : null }),
+                helper: macosHelperMetadata({ id, ssh: sshHost && sshUser ? { host: sshHost, port: sshPort, user: sshUser, keyPath: sshKeyPolicy.path } : null }),
                 status: "stopped",
                 creatable: true,
                 createdAt: new Date().toISOString(),
@@ -1016,8 +1048,13 @@ export async function handleMacosTool(name, args) {
             const { deviceId } = args;
             const device = findMacosDevice(deviceId);
             if (!device) return undefined;
+            const keyPolicy = validateMacosSshKeyPath(device.ssh?.keyPath);
+            if (!keyPolicy.ok) return textResult(false, keyPolicy.message);
+            const safeDevice = device.ssh?.keyPath && keyPolicy.path !== device.ssh.keyPath
+                ? { ...device, ssh: { ...device.ssh, keyPath: keyPolicy.path } }
+                : device;
 
-            const plan = macosProviderPlan(device);
+            const plan = macosProviderPlan(safeDevice);
             if (!plan.available) {
                 return textResult(false, `macOS VM backend missing prerequisites: ${plan.missing.join(", ")}`);
             }
@@ -1026,7 +1063,7 @@ export async function handleMacosTool(name, args) {
             if (r.status !== 0) return fail(r);
 
             const startedDevice = {
-                ...device,
+                ...safeDevice,
                 provider: plan.selectedProvider,
                 providerInstance: plan.providerInstance,
                 status: "running",
@@ -1036,7 +1073,8 @@ export async function handleMacosTool(name, args) {
                 ...item,
                 provider: plan.selectedProvider,
                 providerInstance: plan.providerInstance,
-                helper: macosHelperMetadata({ ...item, helper: { ...(item.helper || {}), provisioning: provision.provisioning } }),
+                ssh: startedDevice.ssh,
+                helper: macosHelperMetadata({ ...startedDevice, helper: { ...(item.helper || {}), provisioning: provision.provisioning } }),
                 status: "running",
                 updatedAt: new Date().toISOString(),
             }));
@@ -1102,8 +1140,10 @@ export async function handleMacosTool(name, args) {
             if (!device) return undefined;
             const bridge = sshBridge(device, name);
             if (bridge.error) return bridge.error;
-            const r = run(bridge.discovery.scp, [...scpBaseArgs(device), localPath, `${bridge.target}:${remotePath}`]);
-            return r.status === 0 ? jsonResult({ uploaded: { localPath, remotePath }, stdout: r.stdout, stderr: r.stderr, provider: "scp" }) : fail(r);
+            const localPolicy = validateLocalInputPath(localPath, { label: "upload-local-path" });
+            if (!localPolicy.ok) return textResult(false, localPolicy.message);
+            const r = run(bridge.discovery.scp, [...scpBaseArgs(device), localPolicy.path, `${bridge.target}:${remotePath}`]);
+            return r.status === 0 ? jsonResult({ uploaded: { localPath: localPolicy.path, remotePath }, stdout: r.stdout, stderr: r.stderr, provider: "scp" }) : fail(r);
         }
 
         case "device_download": {
@@ -1112,8 +1152,10 @@ export async function handleMacosTool(name, args) {
             if (!device) return undefined;
             const bridge = sshBridge(device, name);
             if (bridge.error) return bridge.error;
-            const r = run(bridge.discovery.scp, [...scpBaseArgs(device), `${bridge.target}:${remotePath}`, localPath]);
-            return r.status === 0 ? jsonResult({ downloaded: { remotePath, localPath }, stdout: r.stdout, stderr: r.stderr, provider: "scp" }) : fail(r);
+            const localPolicy = validateLocalOutputPath(localPath, { label: "download-local-path" });
+            if (!localPolicy.ok) return textResult(false, localPolicy.message);
+            const r = run(bridge.discovery.scp, [...scpBaseArgs(device), `${bridge.target}:${remotePath}`, localPolicy.path]);
+            return r.status === 0 ? jsonResult({ downloaded: { remotePath, localPath: localPolicy.path }, stdout: r.stdout, stderr: r.stderr, provider: "scp" }) : fail(r);
         }
 
         case "device_screenshot": {
@@ -1286,7 +1328,10 @@ export async function handleMacosTool(name, args) {
             ensureMacosWorkspace(device);
             const resolvedRemotePath = remotePath || `/tmp/ccc-${device.id}-recording.mov`;
             const resolvedLocalPath = localPath || macosRecordingLocalPath(device);
-            mkdirSync(dirname(resolvedLocalPath), { recursive: true });
+            const localPolicy = validateLocalOutputPath(resolvedLocalPath, { label: "recording-local-path" });
+            if (!localPolicy.ok) return textResult(false, localPolicy.message);
+            const safeLocalPath = localPolicy.path;
+            mkdirSync(dirname(safeLocalPath), { recursive: true });
             const limitPrefix = timeLimitSec ? `sleep ${Number(timeLimitSec)}; pkill -INT -f ${shellQuote(`screencapture.*${resolvedRemotePath}`)}` : "wait";
             const command = [
                 `rm -f ${shellQuote(resolvedRemotePath)}`,
@@ -1307,7 +1352,7 @@ export async function handleMacosTool(name, args) {
                 provider: "ssh-screencapture-video",
                 pid: child.pid,
                 remotePath: resolvedRemotePath,
-                localPath: resolvedLocalPath,
+                localPath: safeLocalPath,
                 timeLimitSec: timeLimitSec || null,
                 startedAt: new Date().toISOString(),
             };
@@ -1326,6 +1371,11 @@ export async function handleMacosTool(name, args) {
             if (!device.recording?.active) return textResult(false, `No macOS VM recording active for ${deviceId}`);
             const bridge = sshBridge(device, name);
             if (bridge.error) return bridge.error;
+            const previous = device.recording;
+            const resolvedLocalPath = localPath || previous.localPath || macosRecordingLocalPath(device);
+            const localPolicy = validateLocalOutputPath(resolvedLocalPath, { label: "recording-local-path" });
+            if (!localPolicy.ok) return textResult(false, localPolicy.message);
+            const safeLocalPath = localPolicy.path;
             if (device.recording.pid) {
                 try { process.kill(device.recording.pid, "SIGINT"); } catch { /* ignore stale recorder */ }
             }
@@ -1334,10 +1384,8 @@ export async function handleMacosTool(name, args) {
                 const exited = await waitForProcessExit(device.recording.pid, 3000);
                 if (!exited) return textResult(false, `macOS VM recording did not exit within 3000ms for ${deviceId}; state remains active.`);
             }
-            const previous = device.recording;
-            const resolvedLocalPath = localPath || previous.localPath || macosRecordingLocalPath(device);
-            mkdirSync(dirname(resolvedLocalPath), { recursive: true });
-            const copy = run(bridge.discovery.scp, [...scpBaseArgs(device), `${bridge.target}:${previous.remotePath}`, resolvedLocalPath]);
+            mkdirSync(dirname(safeLocalPath), { recursive: true });
+            const copy = run(bridge.discovery.scp, [...scpBaseArgs(device), `${bridge.target}:${previous.remotePath}`, safeLocalPath]);
             const updated = updateMacosDevice(deviceId, (item) => ({
                 ...item,
                 recording: null,
@@ -1347,12 +1395,12 @@ export async function handleMacosTool(name, args) {
             if (copy.status !== 0) {
                 return textResult(false, `Error: ${copy.stderr || copy.stdout || `exit ${copy.status}`}. macOS VM recording state cleared for ${deviceId}.`);
             }
-            if (!existsSync(resolvedLocalPath)) return textResult(false, `macOS VM recording output missing: ${resolvedLocalPath}. macOS VM recording state cleared for ${deviceId}.`);
+            if (!existsSync(safeLocalPath)) return textResult(false, `macOS VM recording output missing: ${safeLocalPath}. macOS VM recording state cleared for ${deviceId}.`);
             return jsonResult({
                 deviceId,
                 stopped: true,
                 provider: "ssh-screencapture-video",
-                recording: { ...previous, active: false, localPath: resolvedLocalPath, stoppedAt: new Date().toISOString() },
+                recording: { ...previous, active: false, localPath: safeLocalPath, stoppedAt: new Date().toISOString() },
                 device: updated,
                 stdout: copy.stdout,
                 stderr: copy.stderr,

@@ -2,6 +2,7 @@ import { createHash } from "crypto";
 import { androidDiscovery, appiumDiscovery } from "./android.mjs";
 import { run, runBuffer, runWithTimeout } from "../commands.mjs";
 import { ownerId, slug } from "../context.mjs";
+import { validateLocalInputPath, validateLocalOutputPath } from "../policy/files.mjs";
 import { fail, jsonResult, textResult } from "../responses.mjs";
 import { findAndroidRealDevice, readAndroidRealDevices, updateAndroidRealDevice, writeAndroidRealDevices } from "../state/android-device-state.mjs";
 import { claimPhysicalLease, releasePhysicalLease, startPhysicalLeaseHeartbeat } from "../state/physical-lease-store.mjs";
@@ -543,7 +544,9 @@ export async function handleAndroidRealTool(name, args) {
             const target = ensureAdbDevice(deviceId);
             const unavailable = adbTargetResult(target);
             if (unavailable !== null) return unavailable;
-            return adbJsonResult(target.device, target.adb, ["push", localPath, remotePath], { uploaded: { localPath, remotePath }, provider: "adb" });
+            const localPolicy = validateLocalInputPath(localPath, { label: "upload-local-path" });
+            if (!localPolicy.ok) return textResult(false, localPolicy.message);
+            return adbJsonResult(target.device, target.adb, ["push", localPolicy.path, remotePath], { uploaded: { localPath: localPolicy.path, remotePath }, provider: "adb" });
         }
 
         case "device_download": {
@@ -551,7 +554,9 @@ export async function handleAndroidRealTool(name, args) {
             const target = ensureAdbDevice(deviceId);
             const unavailable = adbTargetResult(target);
             if (unavailable !== null) return unavailable;
-            return adbJsonResult(target.device, target.adb, ["pull", remotePath, localPath], { downloaded: { remotePath, localPath }, provider: "adb" });
+            const localPolicy = validateLocalOutputPath(localPath, { label: "download-local-path" });
+            if (!localPolicy.ok) return textResult(false, localPolicy.message);
+            return adbJsonResult(target.device, target.adb, ["pull", remotePath, localPolicy.path], { downloaded: { remotePath, localPath: localPolicy.path }, provider: "adb" });
         }
 
         case "device_install_app": {

@@ -191,7 +191,7 @@ describe("device-lab MCP iOS simulator lifecycle with fake simctl", () => {
             arguments: { deviceId: ownedDeviceId, localPath: join(homeDir, "missing-upload.txt"), remotePath: "Documents/missing.txt", bundleId: "com.example.Test" },
         });
         expect(missingLocalUpload.isError).toBe(true);
-        expect((missingLocalUpload.content as Array<{ text?: string }>)[0].text).toContain("localPath does not exist");
+        expect((missingLocalUpload.content as Array<{ text?: string }>)[0].text).toContain("upload-local-path-does-not-exist");
 
         const escapingUpload = await client.callTool({
             name: "device_upload",

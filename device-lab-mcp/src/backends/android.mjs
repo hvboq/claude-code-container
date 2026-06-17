@@ -5,6 +5,7 @@ import { homedir } from "os";
 import { dirname, join } from "path";
 import { commandPath, localBinPath, run, runBuffer } from "../commands.mjs";
 import { ownerId, slug } from "../context.mjs";
+import { validateLocalInputPath, validateLocalOutputPath } from "../policy/files.mjs";
 import { fail, jsonResult, textResult } from "../responses.mjs";
 import { findAndroidDevice, readAndroidDevices, updateAndroidDevice, writeAndroidDevices } from "../state/android-state.mjs";
 
@@ -662,8 +663,11 @@ export async function handleAndroidTool(name, args) {
 
             const resolvedRemotePath = remotePath || `/sdcard/ccc-${device.id}-recording.mp4`;
             const resolvedLocalPath = localPath || androidRecordingLocalPath(device);
+            const localPolicy = validateLocalOutputPath(resolvedLocalPath, { label: "recording-local-path" });
+            if (!localPolicy.ok) return textResult(false, localPolicy.message);
+            const safeLocalPath = localPolicy.path;
             mkdirSync(androidRecordingDir(device), { recursive: true });
-            mkdirSync(dirname(resolvedLocalPath), { recursive: true });
+            mkdirSync(dirname(safeLocalPath), { recursive: true });
             const child = spawn(discovery.adb, adbArgsForDevice(device, ["shell", "screenrecord", "--time-limit", String(timeLimitSec), resolvedRemotePath]), {
                 detached: true,
                 stdio: "ignore",
@@ -678,7 +682,7 @@ export async function handleAndroidTool(name, args) {
                 provider: "adb-screenrecord",
                 pid: child.pid,
                 remotePath: resolvedRemotePath,
-                localPath: resolvedLocalPath,
+                localPath: safeLocalPath,
                 timeLimitSec,
                 startedAt: new Date().toISOString(),
             };
@@ -699,6 +703,10 @@ export async function handleAndroidTool(name, args) {
             const discovery = androidDiscovery();
             if (!discovery.adb) return textResult(false, "Android backend missing prerequisites: adb");
 
+            const resolvedLocalPath = localPath || device.recording.localPath || androidRecordingLocalPath(device);
+            const localPolicy = validateLocalOutputPath(resolvedLocalPath, { label: "recording-local-path" });
+            if (!localPolicy.ok) return textResult(false, localPolicy.message);
+            const safeLocalPath = localPolicy.path;
             if (device.recording.pid) {
                 try { process.kill(device.recording.pid, "SIGINT"); } catch { /* ignore stale recorder */ }
             }
@@ -707,10 +715,9 @@ export async function handleAndroidTool(name, args) {
                 const exited = await waitForProcessExit(device.recording.pid, 3000);
                 if (!exited) return textResult(false, `Android recording did not exit within 3000ms for ${deviceId}; state remains active.`);
             }
-            const resolvedLocalPath = localPath || device.recording.localPath || androidRecordingLocalPath(device);
             mkdirSync(androidRecordingDir(device), { recursive: true });
-            mkdirSync(dirname(resolvedLocalPath), { recursive: true });
-            const pull = run(discovery.adb, adbArgsForDevice(device, ["pull", device.recording.remotePath, resolvedLocalPath]));
+            mkdirSync(dirname(safeLocalPath), { recursive: true });
+            const pull = run(discovery.adb, adbArgsForDevice(device, ["pull", device.recording.remotePath, safeLocalPath]));
             const previous = device.recording;
             const updated = updateAndroidDevice(deviceId, (item) => ({
                 ...item,
@@ -725,7 +732,7 @@ export async function handleAndroidTool(name, args) {
                 deviceId,
                 stopped: true,
                 provider: "adb-screenrecord",
-                recording: { ...previous, active: false, localPath: resolvedLocalPath, stoppedAt: new Date().toISOString() },
+                recording: { ...previous, active: false, localPath: safeLocalPath, stoppedAt: new Date().toISOString() },
                 device: updated,
                 stdout: pull.stdout,
                 stderr: pull.stderr,
@@ -738,7 +745,9 @@ export async function handleAndroidTool(name, args) {
             const target = ensureAdbDevice(deviceId);
             const unavailable = adbTargetResult(target);
             if (unavailable !== null) return unavailable;
-            return adbJsonResult(target.device, target.adb, ["push", localPath, remotePath], { uploaded: { localPath, remotePath }, provider: "adb" });
+            const localPolicy = validateLocalInputPath(localPath, { label: "upload-local-path" });
+            if (!localPolicy.ok) return textResult(false, localPolicy.message);
+            return adbJsonResult(target.device, target.adb, ["push", localPolicy.path, remotePath], { uploaded: { localPath: localPolicy.path, remotePath }, provider: "adb" });
         }
 
         case "device_download": {
@@ -746,7 +755,9 @@ export async function handleAndroidTool(name, args) {
             const target = ensureAdbDevice(deviceId);
             const unavailable = adbTargetResult(target);
             if (unavailable !== null) return unavailable;
-            return adbJsonResult(target.device, target.adb, ["pull", remotePath, localPath], { downloaded: { remotePath, localPath }, provider: "adb" });
+            const localPolicy = validateLocalOutputPath(localPath, { label: "download-local-path" });
+            if (!localPolicy.ok) return textResult(false, localPolicy.message);
+            return adbJsonResult(target.device, target.adb, ["pull", remotePath, localPolicy.path], { downloaded: { remotePath, localPath: localPolicy.path }, provider: "adb" });
         }
 
         case "device_install_app": {
