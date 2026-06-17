@@ -979,6 +979,8 @@ CONTAINER MANAGEMENT:
     ccc devices backends    Show device backend prerequisites
     ccc devices doctor      Device-lab diagnostics
     ccc devices smoke       Non-destructive device backend smoke checks
+    ccc devices smoke --real-provider
+                            Opt-in real provider readiness smoke checks
     ccc devices stop <id>   Stop an owner-scoped device definition
     ccc devices delete <id> Delete an owner-scoped stopped device definition
     ccc devices prune       Remove stopped owner-scoped device definitions

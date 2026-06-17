@@ -19,6 +19,9 @@ type DeviceRecord = Record<string, unknown> & { id?: string; status?: string };
 type CommandResult = { command: string; status: number | null; stderr?: string; stdout?: string };
 type OwnerDeviceMatch = { backend: Backend; devices: DeviceRecord[]; index: number; device: DeviceRecord };
 type SmokeResult = { backend: string; status: "PASS" | "SKIP" | "FAIL"; detail: string; commands?: CommandResult[] };
+type SmokeMode = "prerequisite" | "real-provider";
+type SmokeOptions = { mode?: SmokeMode };
+type ParsedSmokeArgs = { ok: true; mode: SmokeMode; timeoutMs: number } | { ok: false; message: string };
 type CleanupDeviceResult = { id: string; backend: string; previousStatus: string; status: "stopped" | "skipped" | "failed"; commands: CommandResult[] };
 type AdminBackendSnapshot = { stateKey: string; name: string; devices: DeviceRecord[] };
 type AdminOwnerSnapshot = { ownerId: string; backends: AdminBackendSnapshot[] };
@@ -152,8 +155,13 @@ function smokeFromCommands(backend: string, commands: Array<[string, string[]]>,
     return { backend, status: "PASS", detail, commands: results };
 }
 
-export function deviceLabSmoke(cwd = process.cwd(), timeoutMs = 5000, profile?: string): { ownerId: string; results: SmokeResult[] } {
+function smokeDetail(mode: SmokeMode, normal: string, realProvider: string): string {
+    return mode === "real-provider" ? realProvider : normal;
+}
+
+export function deviceLabSmoke(cwd = process.cwd(), timeoutMs = 5000, profile?: string, options: SmokeOptions = {}): { ownerId: string; mode: SmokeMode; results: SmokeResult[] } {
     const ownerId = deviceLabOwnerId(cwd, profile);
+    const mode = options.mode || "prerequisite";
     const tools = Object.fromEntries(
         DEVICE_BACKENDS.flatMap((backend) => backend.tools.map((tool) => [tool, commandPath(tool)])),
     ) as Record<string, string | null>;
@@ -162,39 +170,71 @@ export function deviceLabSmoke(cwd = process.cwd(), timeoutMs = 5000, profile?: 
     if (!tools.adb || !tools.emulator) {
         results.push({ backend: "android-emulator", status: "SKIP", detail: `missing ${["adb", "emulator"].filter((tool) => !tools[tool]).join(", ")}` });
     } else {
-        results.push(smokeFromCommands("android-emulator", [[tools.adb, ["version"]], [tools.emulator, ["-list-avds"]]], "adb and emulator responded", timeoutMs));
+        results.push(smokeFromCommands("android-emulator", [[tools.adb, ["version"]], [tools.emulator, ["-list-avds"]]], smokeDetail(mode, "adb and emulator responded", "real provider adb/emulator readiness responded; no emulator started"), timeoutMs));
     }
     if (!tools.adb) {
         results.push({ backend: "android-device", status: "SKIP", detail: "missing adb" });
     } else {
-        results.push(smokeFromCommands("android-device", [[tools.adb, ["devices", "-l"]]], "adb physical-device inventory responded", timeoutMs));
+        results.push(smokeFromCommands("android-device", [[tools.adb, ["devices", "-l"]]], smokeDetail(mode, "adb physical-device inventory responded", "real provider adb physical-device inventory responded; no device claimed"), timeoutMs));
     }
 
     if (!tools.xcrun) {
         results.push({ backend: "ios-simulator", status: "SKIP", detail: "missing xcrun" });
     } else {
-        results.push(smokeFromCommands("ios-simulator", [[tools.xcrun, ["simctl", "list", "-j"]]], "xcrun simctl inventory responded", timeoutMs));
+        results.push(smokeFromCommands("ios-simulator", [[tools.xcrun, ["simctl", "list", "-j"]]], smokeDetail(mode, "xcrun simctl inventory responded", "real provider simctl inventory responded; no simulator booted"), timeoutMs));
     }
     if (!tools.xcrun || !tools.xcodebuild) {
         results.push({ backend: "ios-device", status: "SKIP", detail: `missing ${["xcrun", "xcodebuild"].filter((tool) => !tools[tool]).join(", ")}` });
     } else {
-        results.push(smokeFromCommands("ios-device", [[tools.xcrun, ["xctrace", "list", "devices"]], [tools.xcodebuild, ["-version"]]], "xcrun xctrace and xcodebuild responded", timeoutMs));
+        results.push(smokeFromCommands("ios-device", [[tools.xcrun, ["xctrace", "list", "devices"]], [tools.xcodebuild, ["-version"]]], smokeDetail(mode, "xcrun xctrace and xcodebuild responded", "real provider xctrace/xcodebuild inventory responded; no device claimed"), timeoutMs));
     }
 
     if (!tools.wsb) {
         results.push({ backend: "windows-sandbox", status: "SKIP", detail: "missing wsb" });
     } else {
-        results.push(smokeFromCommands("windows-sandbox", [[tools.wsb, ["--help"]]], "wsb CLI responded", timeoutMs));
+        results.push(smokeFromCommands("windows-sandbox", [[tools.wsb, ["--help"]]], smokeDetail(mode, "wsb CLI responded", "real provider Windows Sandbox CLI responded; no sandbox started"), timeoutMs));
     }
 
     const macosProvider = tools.tart || tools.vz || tools.utmctl;
     if (!macosProvider) {
         results.push({ backend: "macos-vm", status: "SKIP", detail: "missing tart, vz, utmctl" });
     } else {
-        results.push(smokeFromCommands("macos-vm", [[macosProvider, ["--version"]]], "macOS VM provider responded", timeoutMs));
+        results.push(smokeFromCommands("macos-vm", [[macosProvider, ["--version"]]], smokeDetail(mode, "macOS VM provider responded", "real provider macOS VM CLI responded; no VM started"), timeoutMs));
     }
 
-    return { ownerId, results };
+    return { ownerId, mode, results };
+}
+
+function parseDevicesSmokeArgs(args: string[]): ParsedSmokeArgs {
+    let mode: SmokeMode = "prerequisite";
+    let timeoutMs = 5000;
+    for (let i = 0; i < args.length; i += 1) {
+        const arg = args[i];
+        if (arg === "--real-provider" || arg === "--real-lab") {
+            mode = "real-provider";
+            continue;
+        }
+        if (arg === "--timeout-ms") {
+            const value = args[i + 1];
+            i += 1;
+            const parsed = Number(value);
+            if (!Number.isInteger(parsed) || parsed < 1 || parsed > 600000) {
+                return { ok: false, message: "Usage: ccc devices smoke [--real-provider|--real-lab] [--timeout-ms 1..600000]" };
+            }
+            timeoutMs = parsed;
+            continue;
+        }
+        if (arg.startsWith("--timeout-ms=")) {
+            const parsed = Number(arg.slice("--timeout-ms=".length));
+            if (!Number.isInteger(parsed) || parsed < 1 || parsed > 600000) {
+                return { ok: false, message: "Usage: ccc devices smoke [--real-provider|--real-lab] [--timeout-ms 1..600000]" };
+            }
+            timeoutMs = parsed;
+            continue;
+        }
+        return { ok: false, message: "Usage: ccc devices smoke [--real-provider|--real-lab] [--timeout-ms 1..600000]" };
+    }
+    return { ok: true, mode, timeoutMs };
 }
 
 function benchInventory(stateKey: "android-device" | "ios-device", timeoutMs: number): { status: "PASS" | "SKIP" | "FAIL"; detail: string; command: CommandResult | null } {
@@ -761,8 +801,8 @@ export function formatDevicesDoctor(cwd = process.cwd(), profile?: string): stri
     return `${lines.join("\n")}\n`;
 }
 
-export function formatDevicesSmoke(cwd = process.cwd(), timeoutMs = 5000, profile?: string): string {
-    const smoke = deviceLabSmoke(cwd, timeoutMs, profile);
+export function formatDevicesSmoke(cwd = process.cwd(), timeoutMs = 5000, profile?: string, options: SmokeOptions = {}): string {
+    const smoke = deviceLabSmoke(cwd, timeoutMs, profile, options);
     const lines = [
         "=== CCC Devices Smoke ===",
         "",
@@ -770,6 +810,9 @@ export function formatDevicesSmoke(cwd = process.cwd(), timeoutMs = 5000, profil
         "Startup policy: lazy; smoke checks do not start devices",
         "",
     ];
+    if (smoke.mode === "real-provider") {
+        lines.splice(4, 0, "mode: real-provider (explicit opt-in)", "Real provider policy: bounded readiness/inventory commands only; no devices are created, started, stopped, or deleted");
+    }
     for (const result of smoke.results) {
         lines.push(`${result.backend}: ${result.status} - ${result.detail}`);
         for (const command of result.commands || []) {
@@ -795,7 +838,14 @@ export function devicesCli(args: string[], cwd = process.cwd(), profile?: string
             console.log(formatDevicesDoctor(cwd, profile));
             return 0;
         case "smoke":
-            console.log(formatDevicesSmoke(cwd, 5000, profile));
+            {
+                const parsed = parseDevicesSmokeArgs(args.slice(1));
+                if (!parsed.ok) {
+                    console.error(parsed.message);
+                    return 1;
+                }
+                console.log(formatDevicesSmoke(cwd, parsed.timeoutMs, profile, { mode: parsed.mode }));
+            }
             return 0;
         case "stop": {
             const deviceId = args[1];

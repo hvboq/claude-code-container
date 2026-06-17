@@ -1,7 +1,8 @@
-import { mkdirSync } from "fs";
+import { mkdirSync, readFileSync } from "fs";
 import { join } from "path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+    devicesCli,
     formatDevicesSmoke,
 } from "../device-lab-admin.js";
 import { createDeviceLabAdminTestFixture } from "./helpers/device-lab-admin-fixture.js";
@@ -28,6 +29,70 @@ describe("device-lab admin smoke diagnostics", () => {
         expect(smoke).toContain("ios-device: SKIP - missing xcrun, xcodebuild");
         expect(smoke).toContain("windows-sandbox: SKIP - missing wsb");
         expect(smoke).toContain("macos-vm: SKIP - missing tart, vz, utmctl");
+    });
+
+    it("reports opt-in real provider smoke mode without lifecycle commands", () => {
+        const cwd = "/project/admin-smoke-real-provider-test";
+        fixture.setupFixture(cwd);
+        const binDir = join(fixture.homeDir, "bin");
+        const logPath = join(fixture.homeDir, "smoke-real-provider.log");
+        mkdirSync(binDir, { recursive: true });
+        process.env.PATH = binDir;
+        const recorder = `printf '%s %s\\n' "$0" "$*" >> "${logPath}"; echo ok; exit 0`;
+        fixture.writeTool(binDir, "adb", recorder);
+        fixture.writeTool(binDir, "emulator", recorder);
+        fixture.writeTool(binDir, "xcrun", recorder);
+        fixture.writeTool(binDir, "xcodebuild", recorder);
+        fixture.writeTool(binDir, "wsb", recorder);
+        fixture.writeTool(binDir, "tart", recorder);
+
+        const smoke = formatDevicesSmoke(cwd, 250, undefined, { mode: "real-provider" });
+
+        expect(smoke).toContain("mode: real-provider (explicit opt-in)");
+        expect(smoke).toContain("Real provider policy: bounded readiness/inventory commands only; no devices are created, started, stopped, or deleted");
+        expect(smoke).toContain("android-emulator: PASS - real provider adb/emulator readiness responded; no emulator started");
+        expect(smoke).toContain("android-device: PASS - real provider adb physical-device inventory responded; no device claimed");
+        expect(smoke).toContain("ios-simulator: PASS - real provider simctl inventory responded; no simulator booted");
+        expect(smoke).toContain("ios-device: PASS - real provider xctrace/xcodebuild inventory responded; no device claimed");
+        expect(smoke).toContain("windows-sandbox: PASS - real provider Windows Sandbox CLI responded; no sandbox started");
+        expect(smoke).toContain("macos-vm: PASS - real provider macOS VM CLI responded; no VM started");
+        const commandLog = readFileSync(logPath, "utf-8");
+        expect(commandLog).toContain("adb version");
+        expect(commandLog).toContain("emulator -list-avds");
+        expect(commandLog).toContain("xcrun simctl list -j");
+        expect(commandLog).toContain("xcrun xctrace list devices");
+        expect(commandLog).toContain("xcodebuild -version");
+        expect(commandLog).toContain("wsb --help");
+        expect(commandLog).toContain("tart --version");
+        expect(commandLog).not.toMatch(/\b(start|run|launch|boot|delete|stop|shutdown)\b/);
+    });
+
+    it("routes opt-in real provider smoke through the CLI with bounded timeout parsing", () => {
+        const cwd = "/project/admin-smoke-real-cli-test";
+        fixture.setupFixture(cwd);
+        const binDir = join(fixture.homeDir, "bin");
+        mkdirSync(binDir, { recursive: true });
+        process.env.PATH = binDir;
+        fixture.writeTool(binDir, "adb", "echo ok; exit 0");
+        fixture.writeTool(binDir, "emulator", "echo ok; exit 0");
+        const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+        const exitCode = devicesCli(["smoke", "--real-lab", "--timeout-ms=123"], cwd);
+
+        expect(exitCode).toBe(0);
+        expect(log).toHaveBeenCalledWith(expect.stringContaining("mode: real-provider (explicit opt-in)"));
+        expect(log).toHaveBeenCalledWith(expect.stringContaining("android-emulator: PASS - real provider adb/emulator readiness responded; no emulator started"));
+    });
+
+    it("rejects invalid smoke flags without running host tools", () => {
+        const cwd = "/project/admin-smoke-invalid-flag-test";
+        fixture.setupFixture(cwd);
+        const error = vi.spyOn(console, "error").mockImplementation(() => {});
+
+        const exitCode = devicesCli(["smoke", "--timeout-ms", "0"], cwd);
+
+        expect(exitCode).toBe(1);
+        expect(error).toHaveBeenCalledWith("Usage: ccc devices smoke [--real-provider|--real-lab] [--timeout-ms 1..600000]");
     });
 
     it("reports smoke PASS and FAIL from fake non-destructive host commands", () => {

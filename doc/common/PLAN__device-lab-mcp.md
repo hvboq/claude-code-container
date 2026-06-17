@@ -294,7 +294,9 @@ Lab-runner container profile status:
   transport runners to exercise provider status, image import, lab creation,
   disk materialization, start, readiness, guest push/pull, snapshot, stop, and
   delete without requiring KVM, real QEMU, SSH, or host virtualization tools.
-  This complements, but does not replace, opt-in real provider smoke jobs.
+  This complements the opt-in `ccc devices smoke --real-provider` job, which
+  verifies real host provider readiness/inventory commands without creating or
+  starting devices.
 
 Provider direction should stay simple: from the agent's perspective there is
 one lab MCP and one lab abstraction. The default provider is a host-level or
@@ -1494,6 +1496,11 @@ CLI foundation status:
   details and does not start emulators, simulators, sandboxes, VMs, Appium, or
   brokers. Each smoke command is bounded by a timeout so a hanging host tool
   reports FAIL instead of blocking the CLI indefinitely.
+- `ccc devices smoke --real-provider` and `ccc devices smoke --real-lab` are
+  explicit opt-in real provider smoke modes for Android, iOS, Windows Sandbox,
+  and macOS VM host tooling. They run the same bounded non-mutating readiness
+  and inventory command matrix, label the output as real-provider mode, and
+  keep fake-provider CI as the default.
 - `ccc devices admin list --all` explicitly scans every owner namespace without
   mutating state. `ccc devices admin stop --all` applies the same conservative
   backend stop and physical lease release semantics across every owner namespace
@@ -1610,9 +1617,11 @@ Required hardening before treating the design as production-ready:
   qemu-img overlay materialization are implemented. A bounded guest transport
   contract for push/pull is implemented with provider-injected runner hooks and
   safe unavailable diagnostics by default. A fake-provider lab-mcp smoke job is
-  implemented for CI contract coverage without real VM prerequisites. Remaining
-  work is richer guest-agent readiness probes, real provider-specific guest
-  transport implementations, and opt-in real provider smoke jobs.
+  implemented for CI contract coverage without real VM prerequisites, and
+  `ccc devices smoke --real-provider` provides explicit opt-in real provider
+  readiness smoke coverage without starting devices. Remaining work is richer
+  guest-agent readiness probes and real provider-specific guest transport
+  implementations.
 - Owner identity hardening is implemented: host CLI and in-container MCP now
   share a canonical profile/worktree-aware owner basis, with tests covering
   profile separation, worktree separation, broker CLI routing, and MCP context
@@ -1663,8 +1672,6 @@ Required hardening before treating the design as production-ready:
   `attachable`, `runtimeState`, `readiness`, `leaseState`, and `sessionState`.
 
 Deferred cleanup:
-- Keep fake-provider CI as the default and add opt-in real-lab smoke tests for
-  Windows/macOS/iOS/Android provider verification.
 - Retire standalone `x11-display` only after compatibility coverage proves the
   folded `device-lab-mcp` display tools cover the existing behavior.
 
