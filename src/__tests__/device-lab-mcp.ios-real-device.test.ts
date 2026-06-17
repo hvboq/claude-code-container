@@ -134,7 +134,7 @@ describe("device-lab MCP iOS real-device flows with fake xctrace/Appium", () => 
         });
         expect(attach.isError).not.toBe(true);
         const attached = JSON.parse(((attach.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
-            device: { id: string; backend: string; physical: boolean; status: string; creatable: boolean };
+            device: { id: string; backend: string; physical: boolean; status: string; creatable: boolean; targetStatus: { targetKind: string; leaseState: { state: string; hardwareId: string } } };
         };
         expect(attached.device).toEqual(expect.objectContaining({
             id: "ios-device-real-iphone",
@@ -143,6 +143,17 @@ describe("device-lab MCP iOS real-device flows with fake xctrace/Appium", () => 
             connection: "usb",
             status: "attached",
             creatable: false,
+            targetKind: "physical-device",
+            runtimeState: "attached",
+            targetStatus: expect.objectContaining({
+                targetKind: "physical-device",
+                creatable: false,
+                attachable: true,
+                runtimeState: "attached",
+                readiness: { state: "ready" },
+                leaseState: expect.objectContaining({ state: "owned", hardwareId: "00008110-001C195E0E91801E" }),
+                sessionState: expect.objectContaining({ state: "none" }),
+            }),
         }));
 
         const wifiAttach = await client.callTool({
@@ -178,10 +189,16 @@ describe("device-lab MCP iOS real-device flows with fake xctrace/Appium", () => 
         });
         expect(status.isError).not.toBe(true);
         const statusPayload = JSON.parse(((status.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
+            device: { targetStatus: { targetKind: string; leaseState: { state: string; hardwareId: string } } };
             backend: { name: string; attachable: boolean };
             hostDevice: { udid: string };
             appium: { automationName: string; physical: boolean };
         };
+        expect(statusPayload.device.targetStatus).toEqual(expect.objectContaining({
+            targetKind: "physical-device",
+            attachable: true,
+            leaseState: expect.objectContaining({ state: "owned", hardwareId: "00008110-001C195E0E91801E" }),
+        }));
         expect(statusPayload.backend).toEqual(expect.objectContaining({ name: "ios-device", attachable: true }));
         expect(statusPayload.hostDevice.udid).toBe("00008110-001C195E0E91801E");
         expect(statusPayload.appium).toEqual(expect.objectContaining({ automationName: "XCUITest", physical: true }));

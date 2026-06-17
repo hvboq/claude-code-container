@@ -8,6 +8,7 @@ import { ownerId, slug } from "../context.mjs";
 import { validateLocalInputPath, validateLocalOutputPath } from "../policy/files.mjs";
 import { fail, jsonResult, textResult } from "../responses.mjs";
 import { findIosDevice, readIosDevices, updateIosDevice, writeIosDevices } from "../state/ios-state.mjs";
+import { withTargetStatus } from "../status.mjs";
 
 export function iosDiscovery() {
     const xcrun = commandPath("xcrun");
@@ -545,7 +546,7 @@ function reconcileIosDevice(device) {
 }
 
 export function listIosDevices() {
-    return readIosDevices().map((device) => ({ ...reconcileIosDevice(device), ownerId: ownerId() }));
+    return readIosDevices().map((device) => withTargetStatus({ ...reconcileIosDevice(device), ownerId: ownerId() }));
 }
 
 export async function handleIosTool(name, args) {
@@ -613,7 +614,7 @@ export async function handleIosTool(name, args) {
             };
             devices.push(device);
             writeIosDevices(devices);
-            return jsonResult({ device });
+            return jsonResult({ device: withTargetStatus(device) });
         }
 
         case "device_delete": {
@@ -647,7 +648,7 @@ export async function handleIosTool(name, args) {
             const { deviceId } = args;
             const device = findIosDevice(deviceId);
             if (!device) return undefined;
-            return jsonResult({ device: reconcileIosDevice(device), backend: iosBackend() });
+            return jsonResult({ device: withTargetStatus(reconcileIosDevice(device)), backend: iosBackend() });
         }
 
         case "device_start": {
@@ -689,7 +690,7 @@ export async function handleIosTool(name, args) {
                 lastBootCheck: boot,
                 updatedAt: now(),
             }));
-            return jsonResult({ device: updated, boot });
+            return jsonResult({ device: withTargetStatus(updated), boot });
         }
 
         case "device_stop": {
@@ -716,7 +717,7 @@ export async function handleIosTool(name, args) {
                 recording: null,
                 updatedAt: now(),
             }));
-            return jsonResult({ device: updated });
+            return jsonResult({ device: withTargetStatus(updated) });
         }
 
         case "device_exec": {

@@ -6,6 +6,7 @@ import { validateLocalInputPath, validateLocalOutputPath } from "../policy/files
 import { fail, jsonResult, textResult } from "../responses.mjs";
 import { findAndroidRealDevice, readAndroidRealDevices, updateAndroidRealDevice, writeAndroidRealDevices } from "../state/android-device-state.mjs";
 import { claimPhysicalLease, releasePhysicalLease, startPhysicalLeaseHeartbeat } from "../state/physical-lease-store.mjs";
+import { withTargetStatus } from "../status.mjs";
 
 const ANDROID_REAL_CAPABILITIES = [
     "device_inventory", "device_attach", "device_detach", "device_start", "device_stop",
@@ -254,7 +255,7 @@ function stopVolatileProcesses(device, adb) {
 }
 
 export function listAndroidRealDevices() {
-    return readAndroidRealDevices().map((device) => ({ ...device, ownerId: ownerId() }));
+    return readAndroidRealDevices().map((device) => withTargetStatus({ ...device, ownerId: ownerId() }));
 }
 
 export async function handleAndroidRealTool(name, args) {
@@ -470,7 +471,7 @@ export async function handleAndroidRealTool(name, args) {
             };
             writeAndroidRealDevices([...devices, device]);
             startPhysicalLeaseHeartbeat("android-device", resolvedSerial, id);
-            return jsonResult({ device });
+            return jsonResult({ device: withTargetStatus(device) });
         }
 
         case "device_detach": {
@@ -489,7 +490,7 @@ export async function handleAndroidRealTool(name, args) {
             const { deviceId } = args;
             const device = findAndroidRealDevice(deviceId);
             if (!device) return undefined;
-            return jsonResult({ device, started: false, alreadyAttached: true, physicalDevicePoweredOnByMcp: false });
+            return jsonResult({ device: withTargetStatus(device), started: false, alreadyAttached: true, physicalDevicePoweredOnByMcp: false });
         }
 
         case "device_stop": {
@@ -499,7 +500,7 @@ export async function handleAndroidRealTool(name, args) {
             const discovery = androidDiscovery();
             stopVolatileProcesses(device, discovery.adb);
             const updated = clearVolatileMetadata(deviceId);
-            return jsonResult({ device: updated, stopped: false, detached: false, physicalDevicePoweredOff: false });
+            return jsonResult({ device: withTargetStatus(updated), stopped: false, detached: false, physicalDevicePoweredOff: false });
         }
 
         case "device_status": {
@@ -512,7 +513,7 @@ export async function handleAndroidRealTool(name, args) {
                 const r = run(discovery.adb, ["-s", device.serial, "get-state"]);
                 hostState = { stdout: r.stdout.trim(), stderr: r.stderr, status: r.status };
             }
-            return jsonResult({ device, backend: androidRealBackend(), hostState, appium: appiumStatus(device) });
+            return jsonResult({ device: withTargetStatus(device), backend: androidRealBackend(), hostState, appium: appiumStatus(device) });
         }
 
         case "device_exec": {

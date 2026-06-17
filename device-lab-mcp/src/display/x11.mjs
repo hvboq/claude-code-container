@@ -4,6 +4,7 @@ import { join } from "path";
 import { run } from "../commands.mjs";
 import { DISPLAY, ownerId } from "../context.mjs";
 import { fail, jsonResult, textResult } from "../responses.mjs";
+import { withTargetStatus } from "../status.mjs";
 
 export function x11Available() {
     if (!existsSync("/usr/bin/xdotool") && !existsSync("/bin/xdotool")) return false;
@@ -12,7 +13,7 @@ export function x11Available() {
 }
 
 export function currentDisplayTarget() {
-    return {
+    return withTargetStatus({
         id: "x11-current-display",
         kind: "display",
         backend: "x11",
@@ -30,7 +31,7 @@ export function currentDisplayTarget() {
             "display_cursor_position",
         ],
         available: x11Available(),
-    };
+    });
 }
 
 export async function handleDisplayTool(name, args) {

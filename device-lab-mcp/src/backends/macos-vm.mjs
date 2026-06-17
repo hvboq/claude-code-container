@@ -3,6 +3,7 @@ import { ownerId, slug } from "../context.mjs";
 import { validateLocalInputPath, validateLocalOutputPath, validateLocalReferencePath } from "../policy/files.mjs";
 import { fail, jsonResult, textResult } from "../responses.mjs";
 import { findMacosDevice, readMacosDevices, updateMacosDevice, writeMacosDevices } from "../state/macos-state.mjs";
+import { withTargetStatus } from "../status.mjs";
 import { spawn } from "child_process";
 import { randomUUID } from "crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
@@ -189,10 +190,10 @@ export function macosProviderPlan(device, discovery = macosDiscovery()) {
 }
 
 function deviceWithPlan(device) {
-    return {
+    return withTargetStatus({
         ...device,
         providerPlan: macosProviderPlan(device),
-    };
+    });
 }
 
 function helperRequiredResult(device, toolName) {
@@ -701,7 +702,7 @@ function sshBridge(device, toolName) {
 }
 
 export function listMacosDevices() {
-    return readMacosDevices().map((device) => ({ ...device, ownerId: ownerId(), providerPlan: macosProviderPlan(device) }));
+    return readMacosDevices().map((device) => deviceWithPlan({ ...device, ownerId: ownerId() }));
 }
 
 export async function handleMacosTool(name, args) {
@@ -713,7 +714,7 @@ export async function handleMacosTool(name, args) {
             return jsonResult({
                 ownerId: ownerId(),
                 backend,
-                devices: readMacosDevices().map((device) => ({ ...device, ownerId: ownerId(), providerPlan: macosProviderPlan(device, discovery) })),
+                devices: readMacosDevices().map((device) => withTargetStatus({ ...device, ownerId: ownerId(), providerPlan: macosProviderPlan(device, discovery) })),
                 discovery,
                 hostVms: {
                     providers: discovery.providers.map((provider) => ({

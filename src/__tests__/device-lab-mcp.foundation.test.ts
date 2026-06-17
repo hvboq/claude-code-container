@@ -428,7 +428,7 @@ describe("device-lab MCP foundation and definitions", () => {
 
         const content = result.content as Array<{ type: string; text?: string }>;
         const payload = JSON.parse(content[0].text ?? "{}") as {
-            devices?: Array<{ id: string; kind: string; creatable: boolean; lifecycle: string }>;
+            devices?: Array<{ id: string; kind: string; creatable: boolean; lifecycle: string; targetStatus: { targetKind: string; runtimeState: string; readiness: { state: string }; leaseState: { state: string }; sessionState: { state: string } } }>;
         };
 
         expect(payload.devices).toEqual([
@@ -437,6 +437,17 @@ describe("device-lab MCP foundation and definitions", () => {
                 kind: "display",
                 creatable: false,
                 lifecycle: "current",
+                targetKind: "current-display",
+                runtimeState: "current",
+                targetStatus: expect.objectContaining({
+                    targetKind: "current-display",
+                    creatable: false,
+                    attachable: false,
+                    runtimeState: "current",
+                    readiness: { state: "ready" },
+                    leaseState: { state: "not-required" },
+                    sessionState: expect.objectContaining({ state: "none" }),
+                }),
             }),
         ]);
     });

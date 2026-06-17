@@ -5,6 +5,7 @@ import { ownerId, slug } from "../context.mjs";
 import { fail, jsonResult, textResult } from "../responses.mjs";
 import { findIosRealDevice, readIosRealDevices, updateIosRealDevice, writeIosRealDevices } from "../state/ios-device-state.mjs";
 import { claimPhysicalLease, releasePhysicalLease, startPhysicalLeaseHeartbeat } from "../state/physical-lease-store.mjs";
+import { withTargetStatus } from "../status.mjs";
 import { iosAppiumDiscovery, iosDiscovery } from "./ios-simulator.mjs";
 
 const IOS_REAL_CAPABILITIES = [
@@ -347,7 +348,7 @@ function requireBundleIdArg(bundleId, toolName) {
 }
 
 export function listIosRealDevices() {
-    return readIosRealDevices().map((device) => ({ ...device, ownerId: ownerId() }));
+    return readIosRealDevices().map((device) => withTargetStatus({ ...device, ownerId: ownerId() }));
 }
 
 export async function handleIosRealTool(name, args) {
@@ -452,7 +453,7 @@ export async function handleIosRealTool(name, args) {
             };
             writeIosRealDevices([...devices, device]);
             startPhysicalLeaseHeartbeat("ios-device", udid, id);
-            return jsonResult({ device });
+            return jsonResult({ device: withTargetStatus(device) });
         }
 
         case "device_detach": {
@@ -470,7 +471,7 @@ export async function handleIosRealTool(name, args) {
             const { deviceId } = args;
             const device = findIosRealDevice(deviceId);
             if (!device) return undefined;
-            return jsonResult({ device, started: false, alreadyAttached: true, physicalDevicePoweredOnByMcp: false });
+            return jsonResult({ device: withTargetStatus(device), started: false, alreadyAttached: true, physicalDevicePoweredOnByMcp: false });
         }
 
         case "device_stop": {
@@ -479,7 +480,7 @@ export async function handleIosRealTool(name, args) {
             if (!device) return undefined;
             stopVolatileProcesses(device);
             const updated = clearVolatileMetadata(deviceId);
-            return jsonResult({ device: updated, stopped: false, detached: false, physicalDevicePoweredOff: false });
+            return jsonResult({ device: withTargetStatus(updated), stopped: false, detached: false, physicalDevicePoweredOff: false });
         }
 
         case "device_status": {
@@ -488,7 +489,7 @@ export async function handleIosRealTool(name, args) {
             if (!device) return undefined;
             const discovery = iosRealDiscovery();
             const host = discovery.xcrun ? hostIosDevices(discovery).devices.find((item) => item.udid === device.udid) || null : null;
-            return jsonResult({ device, backend: iosRealBackend(), hostDevice: host, appium: appiumStatus(device) });
+            return jsonResult({ device: withTargetStatus(device), backend: iosRealBackend(), hostDevice: host, appium: appiumStatus(device) });
         }
 
         case "mobile_session_status": {

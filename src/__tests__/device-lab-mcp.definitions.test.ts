@@ -55,10 +55,23 @@ describe("device-lab MCP backend definitions", () => {
         });
         expect(status.isError).not.toBe(true);
         const inspected = JSON.parse(((status.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
-            device: { id: string };
+            device: { id: string; targetKind: string; runtimeState: string; targetStatus: { readiness: { state: string }; leaseState: { state: string }; sessionState: { state: string } } };
             backend: { status: string; missing: string[] };
         };
         expect(inspected.device.id).toBe("android-pixel-test");
+        expect(inspected.device).toEqual(expect.objectContaining({
+            targetKind: "virtual-device",
+            runtimeState: "stopped",
+            targetStatus: expect.objectContaining({
+                targetKind: "virtual-device",
+                creatable: true,
+                attachable: false,
+                runtimeState: "stopped",
+                readiness: { state: "stopped" },
+                leaseState: { state: "not-required" },
+                sessionState: expect.objectContaining({ state: "none" }),
+            }),
+        }));
         expect(inspected.backend.status).toBe("missing-prerequisites");
         expect(inspected.backend.missing).toEqual(["adb", "emulator"]);
 
@@ -158,10 +171,18 @@ describe("device-lab MCP backend definitions", () => {
         });
         expect(status.isError).not.toBe(true);
         const inspected = JSON.parse(((status.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
-            device: { id: string };
+            device: { id: string; targetStatus: { runtimeState: string; readiness: { state: string } } };
             backend: { status: string; missing: string[] };
         };
         expect(inspected.device.id).toBe("ios-iphone-test");
+        expect(inspected.device.targetStatus).toEqual(expect.objectContaining({
+            targetKind: "virtual-device",
+            creatable: true,
+            attachable: false,
+            runtimeState: "stopped",
+            readiness: { state: "stopped" },
+            leaseState: { state: "not-required" },
+        }));
         expect(inspected.backend.status).toBe("missing-prerequisites");
         expect(inspected.backend.missing).toEqual(["xcrun"]);
 
@@ -271,10 +292,18 @@ describe("device-lab MCP backend definitions", () => {
         });
         expect(status.isError).not.toBe(true);
         const inspected = JSON.parse(((status.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
-            device: { id: string };
+            device: { id: string; targetStatus: { targetKind: string; runtimeState: string } };
             backend: { status: string; missing: string[] };
         };
         expect(inspected.device.id).toBe("windows-win-test");
+        expect(inspected.device.targetStatus).toEqual(expect.objectContaining({
+            targetKind: "virtual-device",
+            creatable: true,
+            attachable: false,
+            runtimeState: "stopped",
+            readiness: { state: "stopped" },
+            leaseState: { state: "not-required" },
+        }));
         expect(inspected.backend.status).toBe("missing-prerequisites");
         expect(inspected.backend.missing).toEqual(["wsb"]);
 
@@ -284,7 +313,7 @@ describe("device-lab MCP backend definitions", () => {
         });
         expect(inventory.isError).not.toBe(true);
         const inventoryPayload = JSON.parse(((inventory.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
-            devices: Array<{ id: string; helper: { status: string }; configPath: string }>;
+            devices: Array<{ id: string; helper: { status: string }; configPath: string; targetStatus: { runtimeState: string } }>;
             discovery: { available: boolean; missing: string[] };
             hostSandboxes: { lazy: boolean; missing: string[] };
         };
@@ -295,6 +324,11 @@ describe("device-lab MCP backend definitions", () => {
                 id: "windows-win-test",
                 helper: expect.objectContaining({ status: "file-channel" }),
                 configPath: expect.stringContaining("windows-win-test.wsb"),
+                targetStatus: expect.objectContaining({
+                    targetKind: "virtual-device",
+                    runtimeState: "stopped",
+                    readiness: { state: "stopped" },
+                }),
             }),
         ]));
 
@@ -376,10 +410,18 @@ describe("device-lab MCP backend definitions", () => {
         });
         expect(status.isError).not.toBe(true);
         const inspected = JSON.parse(((status.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
-            device: { id: string };
+            device: { id: string; targetStatus: { targetKind: string; runtimeState: string } };
             backend: { status: string; missing: string[] };
         };
         expect(inspected.device.id).toBe("macos-mac-test");
+        expect(inspected.device.targetStatus).toEqual(expect.objectContaining({
+            targetKind: "virtual-device",
+            creatable: true,
+            attachable: false,
+            runtimeState: "stopped",
+            readiness: { state: "stopped" },
+            leaseState: { state: "not-required" },
+        }));
         expect(inspected.backend.status).toBe("missing-prerequisites");
         expect(inspected.backend.missing).toEqual(["macos-host"]);
 
@@ -389,7 +431,7 @@ describe("device-lab MCP backend definitions", () => {
         });
         expect(inventory.isError).not.toBe(true);
         const inventoryPayload = JSON.parse(((inventory.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
-            devices: Array<{ id: string; providerPlan: { missing: string[]; deferred: string[] } }>;
+            devices: Array<{ id: string; providerPlan: { missing: string[]; deferred: string[] }; targetStatus: { runtimeState: string } }>;
             discovery: { available: boolean; missing: string[] };
             hostVms: { lazy: boolean; missing: string[] };
         };
@@ -401,6 +443,11 @@ describe("device-lab MCP backend definitions", () => {
                 providerPlan: expect.objectContaining({
                     missing: ["macos-host"],
                     deferred: ["guest-helper-auto-provisioning-requires-ssh"],
+                }),
+                targetStatus: expect.objectContaining({
+                    targetKind: "virtual-device",
+                    runtimeState: "stopped",
+                    readiness: { state: "stopped" },
                 }),
             }),
         ]));

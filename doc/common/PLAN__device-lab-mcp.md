@@ -1626,10 +1626,12 @@ Required hardening before treating the design as production-ready:
   tools remain ungated. Raw broker Appium requests that proxy uninstall,
   `pm clear`, or network/system shell changes use the same confirmation
   contract.
-- Normalize target status responses across virtual devices, physical devices,
-  X11 current display, Windows Sandbox, and macOS VM with `targetKind`,
-  `creatable`, `attachable`, `runtimeState`, `readiness`, `leaseState`, and
-  `sessionState`.
+- Target status normalization is implemented across virtual devices, physical
+  devices, X11 current display, Windows Sandbox, and macOS VM. Device list,
+  inventory, status, attach, create, start, and stop responses that include a
+  target now preserve backend-specific fields while adding a shared
+  `targetStatus` object and top-level aliases for `targetKind`, `creatable`,
+  `attachable`, `runtimeState`, `readiness`, `leaseState`, and `sessionState`.
 
 Deferred cleanup:
 - Reconcile `device_image_*` terminology with lab provider base-image and

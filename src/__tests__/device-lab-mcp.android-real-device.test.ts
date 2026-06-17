@@ -216,7 +216,7 @@ describe("device-lab MCP Android real-device flows with fake SDK", () => {
         });
         expect(attach.isError).not.toBe(true);
         const attached = JSON.parse(((attach.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
-            device: { id: string; backend: string; serial: string; status: string; creatable: boolean; physical: boolean };
+            device: { id: string; backend: string; serial: string; status: string; creatable: boolean; physical: boolean; targetStatus: { targetKind: string; leaseState: { state: string; hardwareId: string }; sessionState: { state: string } } };
         };
         expect(attached.device).toEqual(expect.objectContaining({
             id: "android-device-real-pixel",
@@ -226,6 +226,17 @@ describe("device-lab MCP Android real-device flows with fake SDK", () => {
             status: "attached",
             creatable: false,
             physical: true,
+            targetKind: "physical-device",
+            runtimeState: "attached",
+            targetStatus: expect.objectContaining({
+                targetKind: "physical-device",
+                creatable: false,
+                attachable: true,
+                runtimeState: "attached",
+                readiness: { state: "ready" },
+                leaseState: expect.objectContaining({ state: "owned", hardwareId: "R5CREAL123" }),
+                sessionState: expect.objectContaining({ state: "none" }),
+            }),
         }));
 
         const wifiAttach = await client.callTool({
@@ -270,9 +281,15 @@ describe("device-lab MCP Android real-device flows with fake SDK", () => {
         });
         expect(status.isError).not.toBe(true);
         const statusPayload = JSON.parse(((status.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
+            device: { targetStatus: { targetKind: string; leaseState: { state: string; hardwareId: string } } };
             hostState: { stdout: string };
             backend: { name: string; attachable: boolean };
         };
+        expect(statusPayload.device.targetStatus).toEqual(expect.objectContaining({
+            targetKind: "physical-device",
+            attachable: true,
+            leaseState: expect.objectContaining({ state: "owned", hardwareId: "R5CREAL123" }),
+        }));
         expect(statusPayload.hostState.stdout).toBe("device");
         expect(statusPayload.backend).toEqual(expect.objectContaining({ name: "android-device", attachable: true }));
 

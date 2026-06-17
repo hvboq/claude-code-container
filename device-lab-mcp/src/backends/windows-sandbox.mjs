@@ -7,6 +7,7 @@ import { ownerId, slug } from "../context.mjs";
 import { validateLocalInputPath, validateLocalOutputPath } from "../policy/files.mjs";
 import { fail, jsonResult, textResult } from "../responses.mjs";
 import { findWindowsDevice, readWindowsDevices, updateWindowsDevice, writeWindowsDevices } from "../state/windows-state.mjs";
+import { withTargetStatus } from "../status.mjs";
 
 export function windowsDiscovery() {
     const wsb = commandPath("wsb");
@@ -57,12 +58,12 @@ export function windowsBackend() {
 }
 
 function windowsInventoryDevice(device) {
-    return {
+    return withTargetStatus({
         ...device,
         ownerId: ownerId(),
         helper: windowsHelperMetadata(device),
         configPath: wsbConfigPath(device),
-    };
+    });
 }
 
 function windowsDeviceId(name) {
@@ -529,7 +530,7 @@ function stopWindowsSandboxDevice(device) {
 }
 
 export function listWindowsDevices() {
-    return readWindowsDevices().map((device) => ({ ...device, ownerId: ownerId() }));
+    return readWindowsDevices().map((device) => withTargetStatus({ ...device, ownerId: ownerId() }));
 }
 
 export async function handleWindowsTool(name, args) {
@@ -584,7 +585,7 @@ export async function handleWindowsTool(name, args) {
             };
             devices.push(device);
             writeWindowsDevices(devices);
-            return jsonResult({ device });
+            return jsonResult({ device: withTargetStatus(device) });
         }
 
         case "device_delete": {
@@ -611,7 +612,7 @@ export async function handleWindowsTool(name, args) {
             const { deviceId } = args;
             const device = findWindowsDevice(deviceId);
             if (!device) return undefined;
-            return jsonResult({ device: { ...device, helper: windowsHelperMetadata(device) }, backend: windowsBackend() });
+            return jsonResult({ device: withTargetStatus({ ...device, helper: windowsHelperMetadata(device) }), backend: windowsBackend() });
         }
 
         case "device_start": {
@@ -635,7 +636,7 @@ export async function handleWindowsTool(name, args) {
                 helper: windowsHelperMetadata(item),
                 updatedAt: new Date().toISOString(),
             }));
-            return jsonResult({ device: updated });
+            return jsonResult({ device: withTargetStatus(updated) });
         }
 
         case "device_stop": {
@@ -648,7 +649,7 @@ export async function handleWindowsTool(name, args) {
                 if (stopped.result) return fail(stopped.result);
                 return textResult(false, stopped.error || `Failed to stop Windows Sandbox device ${deviceId}`);
             }
-            return jsonResult({ device: stopped.device });
+            return jsonResult({ device: withTargetStatus(stopped.device) });
         }
 
         case "device_exec": {

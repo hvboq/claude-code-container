@@ -8,6 +8,7 @@ import { ownerId, slug } from "../context.mjs";
 import { validateLocalInputPath, validateLocalOutputPath } from "../policy/files.mjs";
 import { fail, jsonResult, textResult } from "../responses.mjs";
 import { findAndroidDevice, readAndroidDevices, updateAndroidDevice, writeAndroidDevices } from "../state/android-state.mjs";
+import { withTargetStatus } from "../status.mjs";
 
 function androidSdkCandidates() {
     const candidates = [];
@@ -441,7 +442,7 @@ async function ensureAppiumSession(deviceId) {
 }
 
 export function listAndroidDevices() {
-    return readAndroidDevices().map((device) => ({ ...device, ownerId: ownerId() }));
+    return readAndroidDevices().map((device) => withTargetStatus({ ...device, ownerId: ownerId() }));
 }
 
 export async function handleAndroidTool(name, args) {
@@ -509,7 +510,7 @@ export async function handleAndroidTool(name, args) {
             };
             devices.push(device);
             writeAndroidDevices(devices);
-            return jsonResult({ device });
+            return jsonResult({ device: withTargetStatus(device) });
         }
 
         case "device_delete": {
@@ -539,7 +540,7 @@ export async function handleAndroidTool(name, args) {
             const { deviceId } = args;
             const device = findAndroidDevice(deviceId);
             if (!device) return undefined;
-            return jsonResult({ device, backend: androidBackend(), appium: appiumBackendStatus() });
+            return jsonResult({ device: withTargetStatus(device), backend: androidBackend(), appium: appiumBackendStatus() });
         }
 
         case "device_start": {
@@ -569,7 +570,7 @@ export async function handleAndroidTool(name, args) {
                 updatedAt: new Date().toISOString(),
             }));
 
-            if (!waitForBoot) return jsonResult({ device: starting, boot: { ready: false, skipped: true } });
+            if (!waitForBoot) return jsonResult({ device: withTargetStatus(starting), boot: { ready: false, skipped: true } });
 
             const boot = await waitForAndroidBoot(discovery, starting, bootTimeoutMs);
             const updated = updateAndroidDevice(deviceId, (item) => ({
@@ -579,7 +580,7 @@ export async function handleAndroidTool(name, args) {
                 lastBootCheck: boot,
                 updatedAt: new Date().toISOString(),
             }));
-            return jsonResult({ device: updated, boot });
+            return jsonResult({ device: withTargetStatus(updated), boot });
         }
 
         case "device_stop": {
@@ -614,7 +615,7 @@ export async function handleAndroidTool(name, args) {
                 recording: null,
                 updatedAt: new Date().toISOString(),
             }));
-            return jsonResult({ device: updated });
+            return jsonResult({ device: withTargetStatus(updated) });
         }
 
         case "device_exec": {
