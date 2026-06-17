@@ -25,6 +25,28 @@ function mobileBrokerProperties(properties) {
     return { ...properties, ...MOBILE_BROKER_ROUTE_PROPERTIES };
 }
 
+const RUN_FLOW_INPUT_SCHEMA = {
+    type: "object",
+    properties: {
+        stopOnError: { type: "boolean" },
+        steps: {
+            type: "array",
+            maxItems: 50,
+            items: {
+                type: "object",
+                properties: {
+                    tool: { type: "string" },
+                    name: { type: "string" },
+                    label: { type: "string" },
+                    arguments: { type: "object" },
+                },
+                required: [],
+            },
+        },
+    },
+    required: ["steps"],
+};
+
 export const TOOLS = [
     { name: "device_backends", description: "List device-lab backends, availability, and capabilities without starting devices", inputSchema: { type: "object", properties: {}, required: [] } },
     { name: "device_broker_status", description: "Inspect zero-configuration host broker contract, optionally probe or explicitly autolaunch the broker without starting devices", inputSchema: { type: "object", properties: { probe: { type: "boolean" }, autolaunch: { type: "boolean" }, shutdown: { type: "boolean" }, hostCandidates: { type: "array", items: { type: "string" }, maxItems: 8 }, launchHost: { type: "string" }, port: { type: "number" }, timeoutMs: { type: "number", minimum: 1, maximum: 2000 }, launchTimeoutMs: { type: "number", minimum: 1, maximum: 5000 } }, required: [] } },
@@ -113,5 +135,6 @@ export const TOOLS = [
     { name: "mobile_wait_for_text", description: "Wait for text in a mobile UI hierarchy where supported", inputSchema: { type: "object", properties: mobileBrokerProperties({ deviceId: { type: "string" }, text: { type: "string" }, intervalMs: { type: "number" } }), required: ["deviceId", "text"] } },
     { name: "mobile_wait_for_app", description: "Wait for an app process to appear where supported", inputSchema: { type: "object", properties: mobileBrokerProperties({ deviceId: { type: "string" }, packageName: { type: "string" }, bundleId: { type: "string" }, timeoutMs: { type: "number" }, intervalMs: { type: "number" } }), required: ["deviceId"] } },
     { name: "mobile_screenshot", description: "Capture a mobile screenshot where supported", inputSchema: { type: "object", properties: mobileBrokerProperties({ deviceId: { type: "string" } }), required: ["deviceId"] } },
-    { name: "mobile_run_flow", description: "Run a bounded sequence of mobile verification actions through existing device handlers", inputSchema: { type: "object", properties: { stopOnError: { type: "boolean" }, steps: { type: "array", items: { type: "object", properties: { tool: { type: "string" }, name: { type: "string" }, label: { type: "string" }, arguments: { type: "object" } }, required: [] } } }, required: ["steps"] } },
+    { name: "mobile_run_flow", description: "Run a bounded sequence of mobile verification actions through existing device handlers", inputSchema: RUN_FLOW_INPUT_SCHEMA },
+    { name: "device_run_flow", description: "Run a bounded sequence of target-neutral verification actions through existing display, desktop, and mobile handlers", inputSchema: RUN_FLOW_INPUT_SCHEMA },
 ];

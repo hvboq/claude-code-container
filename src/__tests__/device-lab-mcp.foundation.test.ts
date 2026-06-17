@@ -106,6 +106,15 @@ describe("device-lab MCP foundation and definitions", () => {
         expect(names).toContain("mobile_wait_for_app");
         expect(names).toContain("mobile_screenshot");
         expect(names).toContain("mobile_run_flow");
+        expect(names).toContain("device_run_flow");
+        const deviceRunFlowTool = result.tools.find((tool) => tool.name === "device_run_flow");
+        expect(deviceRunFlowTool?.inputSchema).toEqual(expect.objectContaining({
+            required: ["steps"],
+            properties: expect.objectContaining({
+                stopOnError: expect.objectContaining({ type: "boolean" }),
+                steps: expect.objectContaining({ type: "array", maxItems: 50 }),
+            }),
+        }));
         const wirelessTool = result.tools.find((tool) => tool.name === "device_wireless");
         expect(wirelessTool?.inputSchema).toEqual(expect.objectContaining({
             required: ["backend"],
@@ -291,6 +300,133 @@ describe("device-lab MCP foundation and definitions", () => {
                 maxNodes: expect.objectContaining({ maximum: 1000 }),
             }),
         }));
+    });
+
+    it("runs target-neutral display flow steps and rejects lifecycle steps", { timeout: TIMEOUT }, async () => {
+        const flow = await client.callTool({
+            name: "device_run_flow",
+            arguments: {
+                steps: [
+                    { label: "current display", tool: "display_current", arguments: {} },
+                    { label: "inventory", tool: "device_inventory", arguments: { backend: "windows-sandbox" } },
+                ],
+            },
+        });
+        expect(flow.isError).not.toBe(true);
+        const payload = JSON.parse(((flow.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
+            ok: boolean;
+            results: Array<{ label: string; isError: boolean; content: Array<{ type: string; value?: { id?: string; backend?: string } }> }>;
+        };
+        expect(payload.ok).toBe(true);
+        expect(payload.results.map((result) => result.label)).toEqual(["current display", "inventory"]);
+        expect(payload.results[0].content[0].value).toEqual(expect.objectContaining({
+            id: "x11-current-display",
+            backend: "x11",
+        }));
+        expect(payload.results[1].content[0].value).toEqual(expect.objectContaining({ backend: "windows-sandbox" }));
+
+        const stopped = await client.callTool({
+            name: "device_run_flow",
+            arguments: {
+                steps: [
+                    { label: "start", tool: "device_start", arguments: { deviceId: "win-flow" } },
+                    { label: "display", tool: "display_current", arguments: {} },
+                ],
+            },
+        });
+        expect(stopped.isError).not.toBe(true);
+        const stoppedPayload = JSON.parse(((stopped.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
+            ok: boolean;
+            stoppedAt: number;
+            results: Array<{ label: string; tool?: string; isError: boolean; error?: string }>;
+        };
+        expect(stoppedPayload).toEqual(expect.objectContaining({ ok: false, stoppedAt: 0 }));
+        expect(stoppedPayload.results).toHaveLength(1);
+        expect(stoppedPayload.results[0]).toEqual(expect.objectContaining({
+            label: "start",
+            tool: "device_start",
+            isError: true,
+            error: "device_run_flow does not allow step tool: device_start",
+        }));
+
+        const continued = await client.callTool({
+            name: "device_run_flow",
+            arguments: {
+                stopOnError: false,
+                steps: [
+                    { label: "upload", tool: "device_upload", arguments: { deviceId: "win-flow", localPath: "/tmp/a", remotePath: "C:\\a" } },
+                    { label: "display", name: "display_current", arguments: {} },
+                ],
+            },
+        });
+        expect(continued.isError).not.toBe(true);
+        const continuedPayload = JSON.parse(((continued.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
+            ok: boolean;
+            results: Array<{ label: string; isError: boolean; error?: string; content?: Array<{ value?: { id?: string } }> }>;
+        };
+        expect(continuedPayload.ok).toBe(false);
+        expect(continuedPayload.results).toHaveLength(2);
+        expect(continuedPayload.results[0]).toEqual(expect.objectContaining({
+            label: "upload",
+            isError: true,
+            error: "device_run_flow does not allow step tool: device_upload",
+        }));
+        expect(continuedPayload.results[1].content?.[0].value).toEqual(expect.objectContaining({ id: "x11-current-display" }));
+
+        const recordingStatus = await client.callTool({
+            name: "device_run_flow",
+            arguments: {
+                steps: [
+                    { label: "recording", tool: "device_record_video_status", arguments: { deviceId: "win-flow" } },
+                    { label: "display", tool: "display_current", arguments: {} },
+                ],
+            },
+        });
+        expect(recordingStatus.isError).not.toBe(true);
+        const recordingStatusPayload = JSON.parse(((recordingStatus.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
+            ok: boolean;
+            stoppedAt: number;
+            results: Array<{ label: string; isError: boolean; error?: string }>;
+        };
+        expect(recordingStatusPayload).toEqual(expect.objectContaining({ ok: false, stoppedAt: 0 }));
+        expect(recordingStatusPayload.results).toHaveLength(1);
+        expect(recordingStatusPayload.results[0]).toEqual(expect.objectContaining({
+            label: "recording",
+            isError: true,
+            error: "device_run_flow does not allow step tool: device_record_video_status",
+        }));
+
+        const semanticFailure = await client.callTool({
+            name: "device_run_flow",
+            arguments: {
+                steps: [
+                    { label: "broker status", tool: "device_status", arguments: { deviceId: "unknown-flow-device", broker: true } },
+                    { label: "display", tool: "display_current", arguments: {} },
+                ],
+            },
+        });
+        expect(semanticFailure.isError).not.toBe(true);
+        const semanticFailurePayload = JSON.parse(((semanticFailure.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
+            ok: boolean;
+            stoppedAt: number;
+            results: Array<{ label: string; isError: boolean; content: Array<{ value?: { ok?: boolean } }> }>;
+        };
+        expect(semanticFailurePayload).toEqual(expect.objectContaining({ ok: false, stoppedAt: 0 }));
+        expect(semanticFailurePayload.results).toHaveLength(1);
+        expect(semanticFailurePayload.results[0]).toEqual(expect.objectContaining({
+            label: "broker status",
+            isError: true,
+        }));
+        expect(semanticFailurePayload.results[0].content[0].value).toEqual(expect.objectContaining({ ok: false }));
+
+        const tooMany = await client.callTool({
+            name: "device_run_flow",
+            arguments: {
+                steps: Array.from({ length: 51 }, () => ({ tool: "display_current", arguments: {} })),
+            },
+        });
+        expect(tooMany.isError).toBe(true);
+        expect(((tooMany.content as Array<{ text?: string }>)[0].text ?? "")).toContain("device_run_flow supports at most 50 steps");
     });
 
     it("reports backends without starting heavyweight devices", { timeout: TIMEOUT }, async () => {

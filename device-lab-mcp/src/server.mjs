@@ -15,7 +15,55 @@ import { jsonResult, textResult } from "./responses.mjs";
 import { TOOLS } from "./tools.mjs";
 
 const FLOW_MAX_STEPS = 50;
-const FLOW_ALLOWED_DEVICE_TOOLS = new Set(["device_status", "device_screenshot"]);
+const FLOW_BLOCKED_TOOLS = new Set(["mobile_run_flow", "device_run_flow"]);
+const MOBILE_FLOW_ALLOWED_DEVICE_TOOLS = new Set(["device_status", "device_screenshot"]);
+const DEVICE_FLOW_ALLOWED_TOOLS = new Set([
+    "device_inventory",
+    "device_status",
+    "device_screenshot",
+    "device_click",
+    "device_double_click",
+    "device_key",
+    "device_type",
+    "device_scroll",
+    "device_cursor_position",
+    "device_window_list",
+    "device_accessibility_snapshot",
+    "display_current",
+    "display_screenshot",
+    "display_click",
+    "display_double_click",
+    "display_key",
+    "display_type",
+    "display_scroll",
+    "display_cursor_position",
+]);
+const DEVICE_FLOW_ALLOWED_MOBILE_TOOLS = new Set([
+    "mobile_session_status",
+    "mobile_dump_ui",
+    "mobile_tap",
+    "mobile_double_tap",
+    "mobile_long_press",
+    "mobile_swipe",
+    "mobile_drag",
+    "mobile_type_text",
+    "mobile_key",
+    "mobile_home",
+    "mobile_back",
+    "mobile_forward",
+    "mobile_recents",
+    "mobile_power",
+    "mobile_lock",
+    "mobile_unlock",
+    "mobile_rotate_left",
+    "mobile_rotate_right",
+    "mobile_set_orientation",
+    "mobile_open_url",
+    "mobile_get_clipboard",
+    "mobile_wait_for_text",
+    "mobile_wait_for_app",
+    "mobile_screenshot",
+]);
 const BROKER_LIFECYCLE_COMMANDS = new Set(["device_status", "device_start", "device_stop", "device_delete"]);
 const BROKER_READONLY_DEVICE_TOOLS = new Set(["device_inventory", "device_record_video_status"]);
 const BROKER_MUTATING_DEVICE_TOOLS = new Set(["device_record_video_start", "device_record_video_stop"]);
@@ -65,10 +113,16 @@ function flowStepTool(step) {
     return step?.tool || step?.name || "";
 }
 
-function flowToolAllowed(name) {
-    if (name === "mobile_run_flow") return false;
+function mobileFlowToolAllowed(name) {
+    if (FLOW_BLOCKED_TOOLS.has(name)) return false;
     if (name.startsWith("mobile_")) return true;
-    return FLOW_ALLOWED_DEVICE_TOOLS.has(name);
+    return MOBILE_FLOW_ALLOWED_DEVICE_TOOLS.has(name);
+}
+
+function deviceFlowToolAllowed(name) {
+    if (FLOW_BLOCKED_TOOLS.has(name)) return false;
+    if (DEVICE_FLOW_ALLOWED_MOBILE_TOOLS.has(name)) return true;
+    return DEVICE_FLOW_ALLOWED_TOOLS.has(name);
 }
 
 function summarizeContentItem(item) {
@@ -91,9 +145,10 @@ function summarizeContentItem(item) {
 }
 
 function summarizeToolResult(result) {
+    const content = (result?.content || []).map(summarizeContentItem);
     return {
-        isError: Boolean(result?.isError),
-        content: (result?.content || []).map(summarizeContentItem),
+        isError: Boolean(result?.isError) || content.some((item) => item.type === "json" && item.value?.ok === false),
+        content,
     };
 }
 
@@ -645,10 +700,10 @@ async function dispatchTool(name, args) {
     return textResult(false, `Unknown tool: ${name}`);
 }
 
-async function handleMobileRunFlow(args) {
+async function handleRunFlow(args, { toolName, toolAllowed }) {
     const { steps, stopOnError = true } = args;
-    if (!Array.isArray(steps)) return textResult(false, "mobile_run_flow requires steps array");
-    if (steps.length > FLOW_MAX_STEPS) return textResult(false, `mobile_run_flow supports at most ${FLOW_MAX_STEPS} steps`);
+    if (!Array.isArray(steps)) return textResult(false, `${toolName} requires steps array`);
+    if (steps.length > FLOW_MAX_STEPS) return textResult(false, `${toolName} supports at most ${FLOW_MAX_STEPS} steps`);
 
     const results = [];
     for (let index = 0; index < steps.length; index += 1) {
@@ -661,8 +716,8 @@ async function handleMobileRunFlow(args) {
             if (stopOnError) return jsonResult({ ok: false, stoppedAt: index, results });
             continue;
         }
-        if (!flowToolAllowed(tool)) {
-            const summary = { index, label, tool, isError: true, error: `mobile_run_flow does not allow step tool: ${tool}` };
+        if (!toolAllowed(tool)) {
+            const summary = { index, label, tool, isError: true, error: `${toolName} does not allow step tool: ${tool}` };
             results.push(summary);
             if (stopOnError) return jsonResult({ ok: false, stoppedAt: index, results });
             continue;
@@ -675,6 +730,14 @@ async function handleMobileRunFlow(args) {
     }
 
     return jsonResult({ ok: results.every((result) => !result.isError), results });
+}
+
+async function handleMobileRunFlow(args) {
+    return handleRunFlow(args, { toolName: "mobile_run_flow", toolAllowed: mobileFlowToolAllowed });
+}
+
+async function handleDeviceRunFlow(args) {
+    return handleRunFlow(args, { toolName: "device_run_flow", toolAllowed: deviceFlowToolAllowed });
 }
 
 export async function startServer() {
@@ -758,6 +821,9 @@ export async function startServer() {
 
                 case "mobile_run_flow":
                     return handleMobileRunFlow(args);
+
+                case "device_run_flow":
+                    return handleDeviceRunFlow(args);
 
                 default: {
                     return dispatchTool(name, args);

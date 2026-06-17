@@ -197,6 +197,47 @@ describe("device-lab MCP Android emulator lifecycle with fake SDK", () => {
         expect(disallowedPayload.stoppedAt).toBe(0);
         expect(disallowedPayload.results[0].error).toContain("does not allow step tool: device_start");
 
+        const deviceFlow = await client.callTool({
+            name: "device_run_flow",
+            arguments: {
+                steps: [
+                    { label: "status", tool: "device_status", arguments: { deviceId: "android-pixel-owned" } },
+                    { label: "wait title", tool: "mobile_wait_for_text", arguments: { deviceId: "android-pixel-owned", text: "Hello", timeoutMs: 1000, intervalMs: 50 } },
+                    { label: "capture", tool: "mobile_screenshot", arguments: { deviceId: "android-pixel-owned" } },
+                ],
+            },
+        });
+        expect(deviceFlow.isError).not.toBe(true);
+        const deviceFlowPayload = JSON.parse(((deviceFlow.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
+            ok: boolean;
+            results: Array<{ label: string; isError: boolean; content: Array<{ type: string; value?: { device?: { id?: string }; found?: boolean }; bytes?: number }> }>;
+        };
+        expect(deviceFlowPayload.ok).toBe(true);
+        expect(deviceFlowPayload.results.map((result) => result.label)).toEqual(["status", "wait title", "capture"]);
+        expect(deviceFlowPayload.results[0].content[0].value?.device?.id).toBe("android-pixel-owned");
+        expect(deviceFlowPayload.results[1].content[0].value?.found).toBe(true);
+        expect(deviceFlowPayload.results[2].content[0]).toEqual(expect.objectContaining({ type: "image" }));
+        expect(typeof deviceFlowPayload.results[2].content[0].bytes).toBe("number");
+
+        const unsafeDeviceFlow = await client.callTool({
+            name: "device_run_flow",
+            arguments: {
+                steps: [
+                    { tool: "mobile_install_app", arguments: { deviceId: "android-pixel-owned", path: "/tmp/app.apk" } },
+                    { tool: "mobile_back", arguments: { deviceId: "android-pixel-owned" } },
+                ],
+            },
+        });
+        expect(unsafeDeviceFlow.isError).not.toBe(true);
+        const unsafeDeviceFlowPayload = JSON.parse(((unsafeDeviceFlow.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
+            ok: boolean;
+            stoppedAt: number;
+            results: Array<{ error: string }>;
+        };
+        expect(unsafeDeviceFlowPayload.ok).toBe(false);
+        expect(unsafeDeviceFlowPayload.stoppedAt).toBe(0);
+        expect(unsafeDeviceFlowPayload.results[0].error).toContain("device_run_flow does not allow step tool: mobile_install_app");
+
         const screenshot = await client.callTool({
             name: "mobile_screenshot",
             arguments: { deviceId: "android-pixel-owned" },

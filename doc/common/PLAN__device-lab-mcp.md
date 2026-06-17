@@ -1239,6 +1239,25 @@ Batched mobile flow status:
   image summary behavior, disallowed lifecycle step rejection, and that direct
   Android flows do not start Appium.
 
+Batched target-neutral flow status:
+
+- `device_run_flow` runs a bounded sequence of verification steps through the
+  existing device-lab handlers for current X11 display targets, desktop
+  VM/sandbox targets, mobile automation targets, and read-only device queries.
+- It shares the same per-step summary format as `mobile_run_flow`, including
+  parsed JSON/text summaries and compact image summaries with MIME type and byte
+  count.
+- The target-neutral flow intentionally rejects lifecycle, destructive,
+  file-transfer, snapshot mutation, recording status/start/stop paths with
+  backend cleanup or copy side effects, and unknown steps with per-step
+  diagnostics. `stopOnError` controls whether later allowed steps still run
+  after a rejected or failed step, including allowed handlers that return
+  structured `{ ok: false }` diagnostics.
+- Tests verify tool exposure, display-only flow execution, `name`/`tool` step
+  aliases, stop-on-error behavior, disallowed lifecycle/file-transfer/app
+  mutation/recording diagnostics, semantic `{ ok: false }` failures, mixed
+  Android device/mobile flow execution, and image summary behavior.
+
 ### Windows Sandbox
 
 Prerequisites:
@@ -1636,8 +1655,6 @@ Required hardening before treating the design as production-ready:
 Deferred cleanup:
 - Reconcile `device_image_*` terminology with lab provider base-image and
   snapshot terminology.
-- Generalize `mobile_run_flow` into a target-neutral `device_run_flow` once
-  desktop, VM, and sandbox assertions share the same wait/artifact model.
 - Keep fake-provider CI as the default and add opt-in real-lab smoke tests for
   Windows/macOS/iOS/Android provider verification.
 - Retire standalone `x11-display` only after compatibility coverage proves the
