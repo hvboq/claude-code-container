@@ -7,13 +7,20 @@ const FILE_POLICY = {
     maxTotalBytes: { type: "number", minimum: 1, maximum: 268435456 },
 };
 const IMAGE_FORMAT = { type: "string", enum: ["qcow2", "raw"] };
+const GUEST_SSH = {
+    guestSshHost: { type: "string", maxLength: 255 },
+    guestSshPort: { type: "number", minimum: 1, maximum: 65535 },
+    guestSshUser: { type: "string", maxLength: 64 },
+    guestSshKeyPath: PATH_VALUE,
+    guestReadinessCommand: { type: "string", maxLength: 512 },
+};
 
 export const TOOLS = [
     { name: "lab_status", description: "Inspect lab-mcp provider readiness and owner-scoped lab state", inputSchema: { type: "object", properties: {}, required: [] } },
     { name: "lab_list", description: "List owner-scoped named labs without starting VMs", inputSchema: { type: "object", properties: {}, required: [] } },
     { name: "lab_image_list", description: "List owner-scoped base images from the lab state catalog", inputSchema: { type: "object", properties: {}, required: [] } },
     { name: "lab_image_import", description: "Import or register an owner-scoped base image already present inside lab state", inputSchema: { type: "object", properties: { name: LAB_NAME, imageId: LAB_ID, sourcePath: PATH_VALUE, format: IMAGE_FORMAT, copy: { type: "boolean" }, force: { type: "boolean" } }, required: ["name", "sourcePath"] } },
-    { name: "lab_create", description: "Create owner-scoped container-QEMU lab metadata in the lab-runner state root", inputSchema: { type: "object", properties: { name: LAB_NAME, labId: LAB_ID, sourceImage: { type: "string" }, baseImageId: LAB_ID, memoryMb: { type: "number", minimum: 128, maximum: 131072 }, cpus: { type: "number", minimum: 1, maximum: 128 }, force: { type: "boolean" } }, required: ["name"] } },
+    { name: "lab_create", description: "Create owner-scoped container-QEMU lab metadata in the lab-runner state root", inputSchema: { type: "object", properties: { name: LAB_NAME, labId: LAB_ID, sourceImage: { type: "string" }, baseImageId: LAB_ID, memoryMb: { type: "number", minimum: 128, maximum: 131072 }, cpus: { type: "number", minimum: 1, maximum: 128 }, force: { type: "boolean" }, ...GUEST_SSH }, required: ["name"] } },
     { name: "lab_disk_materialize", description: "Create or plan an owner-scoped writable qcow2 overlay disk for a stopped lab", inputSchema: { type: "object", properties: { labId: LAB_ID, dryRun: { type: "boolean" }, force: { type: "boolean" } }, required: ["labId"] } },
     { name: "lab_start", description: "Start or plan a named lab VM lazily through the container-QEMU provider", inputSchema: { type: "object", properties: { labId: LAB_ID, dryRun: { type: "boolean" } }, required: ["labId"] } },
     { name: "lab_reboot", description: "Reboot an owner-scoped lab through the existing stop/start provider gates", inputSchema: { type: "object", properties: { labId: LAB_ID, force: { type: "boolean" }, startIfStopped: { type: "boolean" } }, required: ["labId"] } },

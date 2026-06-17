@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs";
-import { tmpdir } from "os";
+import { homedir, tmpdir } from "os";
 import { dirname, join } from "path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -855,6 +855,250 @@ describe("lab-mcp container-QEMU provider", () => {
         expect(JSON.stringify(ready)).not.toContain("/host/other.qcow2");
     });
 
+    it("uses bounded SSH metadata for default guest readiness and transport without exposing key paths", () => {
+        const root = tempRoot();
+        const workspace = tempRoot();
+        mkdirSync(join(workspace, "src"), { recursive: true });
+        writeFileSync(join(workspace, "README.md"), "hello");
+        writeFileSync(join(workspace, "src", "app.js"), "console.log('ssh');");
+        const env = {
+            CCC_DEVICE_LAB_OWNER_BASIS: "ccc-ssh-guest:/project/example",
+            CCC_LAB_RUNNER: "1",
+            CCC_LAB_RUNNER_STATUS: "ready",
+        };
+        const ownerRoot = join(root, "owners", ownerId(env));
+        mkdirSync(join(ownerRoot, "keys"), { recursive: true });
+        const keyPath = join(ownerRoot, "keys", "id_ed25519");
+        writeFileSync(keyPath, "private-key");
+        const calls: Array<{ command: string; args: string[] }> = [];
+        const sshCommandRunner = (command: string, args: string[]) => {
+            calls.push({ command, args });
+            return { ok: true, status: 0, command, args, stdout: `ok ${keyPath}`, stderr: "" };
+        };
+
+        const created = createLab({
+            name: "SSH Guest VM",
+            guestSshHost: "127.0.0.1",
+            guestSshPort: 2222,
+            guestSshUser: "ccc",
+            guestSshKeyPath: keyPath,
+            guestReadinessCommand: "test -f /tmp/ready",
+        }, { env, stateRoot: root });
+        expect(created).toEqual(expect.objectContaining({
+            ok: true,
+            lab: expect.objectContaining({
+                guest: {
+                    ssh: {
+                        host: "127.0.0.1",
+                        port: 2222,
+                        user: "ccc",
+                        keyConfigured: true,
+                        readinessCommandConfigured: true,
+                    },
+                },
+            }),
+        }));
+        expect(JSON.stringify(created)).not.toContain(keyPath);
+
+        const started = startLab({ labId: "ssh-guest-vm" }, {
+            env,
+            stateRoot: root,
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: () => ({ ok: true, pid: 6161 }),
+        });
+        expect(started.ok).toBe(true);
+
+        const readiness = probeReadiness({ labId: "ssh-guest-vm" }, {
+            env,
+            stateRoot: root,
+            processExists: () => true,
+            sshPath: "/usr/bin/ssh",
+            sshCommandRunner,
+            now: "2026-06-17T01:00:00.000Z",
+        });
+        expect(readiness).toEqual(expect.objectContaining({
+            ok: true,
+            readiness: expect.objectContaining({
+                state: "ready",
+                checks: expect.arrayContaining([expect.objectContaining({ name: "guest-ssh-readiness", status: "pass" })]),
+            }),
+        }));
+        expect(calls[0]).toEqual(expect.objectContaining({
+            command: "/usr/bin/ssh",
+            args: expect.arrayContaining(["-p", "2222", "-i", keyPath, "ccc@127.0.0.1", "test -f /tmp/ready"]),
+        }));
+        expect(JSON.stringify(readiness)).not.toContain(keyPath);
+        expect(JSON.stringify(readiness)).not.toContain("private-key");
+        expect(JSON.stringify(readiness)).not.toContain("test -f /tmp/ready");
+
+        mkdirSync(created.lab.paths.workspaceDir, { recursive: true });
+        writeFileSync(join(created.lab.paths.workspaceDir, "preserve-before-ssh.txt"), "keep");
+        const missingSshPush = guestPush({ labId: "ssh-guest-vm", sourcePath: workspace, guestPath: "/workspace/app" }, {
+            env,
+            stateRoot: root,
+            allowedWorkspaceRoots: [workspace],
+            sshPath: null,
+            scpPath: null,
+        });
+        expect(missingSshPush).toEqual(expect.objectContaining({
+            ok: false,
+            error: "guest-ssh-transport-unavailable",
+            missing: ["ssh", "scp"],
+        }));
+        expect(readFileSync(join(created.lab.paths.workspaceDir, "preserve-before-ssh.txt"), "utf8")).toBe("keep");
+        expect(existsSync(join(created.lab.paths.workspaceDir, "README.md"))).toBe(false);
+
+        const pushed = guestPush({ labId: "ssh-guest-vm", sourcePath: workspace, guestPath: "/workspace/app" }, {
+            env,
+            stateRoot: root,
+            allowedWorkspaceRoots: [workspace],
+            sshPath: "/usr/bin/ssh",
+            scpPath: "/usr/bin/scp",
+            sshCommandRunner,
+            now: "2026-06-17T01:01:00.000Z",
+        });
+        expect(pushed).toEqual(expect.objectContaining({
+            ok: true,
+            transport: expect.objectContaining({ guestPath: "/workspace/app", files: 2, bytes: 24 }),
+        }));
+        expect(calls).toEqual(expect.arrayContaining([
+            expect.objectContaining({ command: "/usr/bin/ssh", args: expect.arrayContaining(["ccc@127.0.0.1", "mkdir -p /workspace/app"]) }),
+            expect.objectContaining({ command: "/usr/bin/scp", args: expect.arrayContaining(["-P", "2222", "-i", keyPath, "ccc@127.0.0.1:/workspace/app/"]) }),
+        ]));
+        expect(JSON.stringify(pushed)).not.toContain(keyPath);
+        expect(JSON.stringify(pushed)).not.toContain("/usr/bin/scp");
+
+        const preflightPullDir = join(created.lab.paths.artifactsDir, "preflight-pull");
+        mkdirSync(preflightPullDir, { recursive: true });
+        writeFileSync(join(preflightPullDir, "preserve.txt"), "keep");
+        const missingSshPull = guestPull({ labId: "ssh-guest-vm", guestPath: "/artifacts/run", destinationPath: "preflight-pull" }, {
+            env,
+            stateRoot: root,
+            sshPath: null,
+            scpPath: null,
+        });
+        expect(missingSshPull).toEqual(expect.objectContaining({
+            ok: false,
+            error: "guest-ssh-transport-unavailable",
+            missing: ["ssh", "scp"],
+        }));
+        expect(readFileSync(join(preflightPullDir, "preserve.txt"), "utf8")).toBe("keep");
+
+        const pulled = guestPull({ labId: "ssh-guest-vm", guestPath: "/artifacts/run", destinationPath: "ssh-pull" }, {
+            env,
+            stateRoot: root,
+            sshPath: "/usr/bin/ssh",
+            scpPath: "/usr/bin/scp",
+            sshCommandRunner,
+            now: "2026-06-17T01:02:00.000Z",
+        });
+        expect(pulled).toEqual(expect.objectContaining({
+            ok: true,
+            transport: expect.objectContaining({ guestPath: "/artifacts/run", files: 0, bytes: 0 }),
+        }));
+        expect(calls).toEqual(expect.arrayContaining([
+            expect.objectContaining({ command: "/usr/bin/scp", args: expect.arrayContaining(["ccc@127.0.0.1:/artifacts/run/.", expect.stringContaining("ssh-pull/")]) }),
+        ]));
+        expect(JSON.stringify(pulled)).not.toContain(keyPath);
+    });
+
+    it("validates bounded guest SSH metadata before creating labs", () => {
+        const root = tempRoot();
+        const env = { CCC_DEVICE_LAB_OWNER_BASIS: "ccc-ssh-policy:/project/example" };
+        const ownerRoot = join(root, "owners", ownerId(env));
+        mkdirSync(join(ownerRoot, "keys"), { recursive: true });
+        const keyPath = join(ownerRoot, "keys", "id_ed25519");
+        writeFileSync(keyPath, "private-key");
+        symlinkSync(keyPath, join(ownerRoot, "keys", "linked"));
+        const otherEnv = { CCC_DEVICE_LAB_OWNER_BASIS: "ccc-ssh-other:/project/example" };
+        const otherOwnerRoot = join(root, "owners", ownerId(otherEnv));
+        mkdirSync(join(otherOwnerRoot, "keys"), { recursive: true });
+        const otherKeyPath = join(otherOwnerRoot, "keys", "id_ed25519");
+        writeFileSync(otherKeyPath, "other-private-key");
+
+        expect(createLab({ name: "Missing User", guestSshHost: "127.0.0.1" }, { env, stateRoot: root })).toEqual({
+            ok: false,
+            error: "guest-ssh-requires-host-and-user",
+        });
+        expect(createLab({ name: "Bad Port", guestSshHost: "127.0.0.1", guestSshUser: "ccc", guestSshPort: 70000 }, { env, stateRoot: root })).toEqual({
+            ok: false,
+            error: "invalid-guest-ssh-port",
+        });
+        expect(createLab({ name: "Bad Host", guestSshHost: "bad host", guestSshUser: "ccc" }, { env, stateRoot: root })).toEqual({
+            ok: false,
+            error: "invalid-guest-ssh-host",
+        });
+        expect(createLab({ name: "Outside Key", guestSshHost: "127.0.0.1", guestSshUser: "ccc", guestSshKeyPath: "/tmp/outside-key" }, { env, stateRoot: root })).toEqual(expect.objectContaining({
+            ok: false,
+            error: "guest-ssh-key-path-outside-allowed-roots",
+        }));
+        expect(createLab({ name: "Other Owner Key", guestSshHost: "127.0.0.1", guestSshUser: "ccc", guestSshKeyPath: otherKeyPath }, { env, stateRoot: root })).toEqual({
+            ok: false,
+            error: "guest-ssh-key-path-outside-owner-scope",
+        });
+        const homeStateRoot = mkdtempSync(join(homedir(), "ccc-lab-mcp-home-state-"));
+        roots.push(homeStateRoot);
+        const homeEnv = { CCC_DEVICE_LAB_OWNER_BASIS: "ccc-ssh-home-owner:/project/example" };
+        const homeOtherEnv = { CCC_DEVICE_LAB_OWNER_BASIS: "ccc-ssh-home-other:/project/example" };
+        const homeOtherRoot = join(homeStateRoot, "owners", ownerId(homeOtherEnv));
+        mkdirSync(join(homeOtherRoot, "keys"), { recursive: true });
+        const homeOtherKey = join(homeOtherRoot, "keys", "id_ed25519");
+        writeFileSync(homeOtherKey, "other-private-key");
+        expect(createLab({ name: "Home Other Owner Key", guestSshHost: "127.0.0.1", guestSshUser: "ccc", guestSshKeyPath: homeOtherKey }, { env: homeEnv, stateRoot: homeStateRoot })).toEqual({
+            ok: false,
+            error: "guest-ssh-key-path-outside-owner-scope",
+        });
+        expect(createLab({ name: "Link Key", guestSshHost: "127.0.0.1", guestSshUser: "ccc", guestSshKeyPath: join(ownerRoot, "keys", "linked") }, { env, stateRoot: root })).toEqual(expect.objectContaining({
+            ok: false,
+            error: "guest-ssh-key-symlink-rejected",
+        }));
+        const missing = createLab({ name: "Missing Key", guestSshHost: "127.0.0.1", guestSshUser: "ccc", guestSshKeyPath: join(ownerRoot, "keys", "missing") }, { env, stateRoot: root });
+        expect(missing).toEqual({ ok: false, error: "guest-ssh-key-not-found" });
+        expect(JSON.stringify(missing)).not.toContain(ownerRoot);
+
+        const tampered = createLab({
+            name: "Tampered SSH",
+            guestSshHost: "127.0.0.1",
+            guestSshUser: "ccc",
+            guestSshKeyPath: keyPath,
+        }, { env, stateRoot: root });
+        expect(tampered.ok).toBe(true);
+        const tamperedEnv = { ...env, CCC_LAB_RUNNER: "1", CCC_LAB_RUNNER_STATUS: "ready" };
+        const tamperedFile = join(tampered.lab.paths.labDir, "lab.json");
+        const rawTampered = JSON.parse(readFileSync(tamperedFile, "utf8"));
+        rawTampered.guest.ssh.keyPath = otherKeyPath;
+        writeFileSync(tamperedFile, JSON.stringify(rawTampered, null, 2));
+        const startedTampered = startLab({ labId: "tampered-ssh" }, {
+            env: tamperedEnv,
+            stateRoot: root,
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: () => ({ ok: true, pid: 7171 }),
+        });
+        expect(startedTampered.ok).toBe(true);
+        const calls: Array<{ command: string; args: string[] }> = [];
+        const tamperedReadiness = probeReadiness({ labId: "tampered-ssh" }, {
+            env: tamperedEnv,
+            stateRoot: root,
+            processExists: () => true,
+            sshPath: "/usr/bin/ssh",
+            sshCommandRunner: (command: string, args: string[]) => {
+                calls.push({ command, args });
+                return { ok: true, status: 0, command, args };
+            },
+        });
+        expect(tamperedReadiness).toEqual(expect.objectContaining({
+            ok: true,
+            readiness: expect.objectContaining({
+                state: "process-running",
+                checks: expect.arrayContaining([expect.objectContaining({ name: "guest-readiness", status: "skipped" })]),
+            }),
+        }));
+        expect(calls).toEqual([]);
+        expect(JSON.stringify(tamperedReadiness)).not.toContain(otherKeyPath);
+    });
+
     it("records failed readiness when a running lab runtime process is gone", () => {
         const root = tempRoot();
         const env = {
@@ -1190,6 +1434,8 @@ describe("lab-mcp container-QEMU provider", () => {
             }),
         }));
 
+        mkdirSync(created.lab.paths.workspaceDir, { recursive: true });
+        writeFileSync(join(created.lab.paths.workspaceDir, "preserve.txt"), "keep");
         const unavailable = guestPush({ labId: "guest-transport-vm", sourcePath: workspace, guestPath: "/workspace/app" }, {
             env,
             stateRoot: root,
@@ -1199,7 +1445,21 @@ describe("lab-mcp container-QEMU provider", () => {
             ok: false,
             error: "guest-transport-unavailable",
         }));
+        expect(readFileSync(join(created.lab.paths.workspaceDir, "preserve.txt"), "utf8")).toBe("keep");
         expect(existsSync(join(created.lab.paths.workspaceDir, "README.md"))).toBe(false);
+
+        const existingPullDir = join(created.lab.paths.artifactsDir, "existing-pull");
+        mkdirSync(existingPullDir, { recursive: true });
+        writeFileSync(join(existingPullDir, "preserve.txt"), "keep");
+        const unavailablePull = guestPull({ labId: "guest-transport-vm", guestPath: "/artifacts/run-1", destinationPath: "existing-pull" }, {
+            env,
+            stateRoot: root,
+        });
+        expect(unavailablePull).toEqual(expect.objectContaining({
+            ok: false,
+            error: "guest-transport-unavailable",
+        }));
+        expect(readFileSync(join(existingPullDir, "preserve.txt"), "utf8")).toBe("keep");
 
         const calls: unknown[] = [];
         const pushed = guestPush({ labId: "guest-transport-vm", sourcePath: workspace, guestPath: "/workspace/app" }, {

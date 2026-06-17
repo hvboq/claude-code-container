@@ -287,9 +287,11 @@ Lab-runner container profile status:
   contract. They require a running owner-scoped lab, validate guest paths
   against provider allowlisted prefixes, reuse the lab-state file policy for
   staged host data, record auditable file operations, support dry-run plans, and
-  return explicit unavailable diagnostics unless a provider injects a bounded
-  guest transport runner. Richer guest-agent command execution and real SSH/agent
-  channel provisioning remain provider-specific follow-up work.
+  use a bounded provider transport runner. The container-QEMU provider can now
+  store owner-scoped SSH guest metadata on `lab_create`, probe readiness through
+  that channel, and use `ssh`/`scp` for push/pull when configured; labs without
+  SSH metadata still return explicit unavailable/skipped diagnostics. Richer
+  guest-agent command execution remains provider-specific follow-up work.
 - `npm run smoke:lab-mcp` runs a fake-provider lab-mcp smoke job for CI and
   local automation. It uses temporary lab state plus injected fake QEMU and guest
   transport runners to exercise provider status, image import, lab creation,
@@ -1616,13 +1618,14 @@ Required hardening before treating the design as production-ready:
   sync, artifact export policy, reboot, target listing, and baseline metadata
   session/readiness records, base image catalog import/register flows, and
   qemu-img overlay materialization are implemented. A bounded guest transport
-  contract for push/pull is implemented with provider-injected runner hooks and
-  safe unavailable diagnostics by default. A fake-provider lab-mcp smoke job is
-  implemented for CI contract coverage without real VM prerequisites, and
-  `ccc devices smoke --real-provider` provides explicit opt-in real provider
-  readiness smoke coverage without starting devices. Remaining work is richer
-  guest-agent readiness probes and real provider-specific guest transport
-  implementations.
+  contract for push/pull is implemented with provider-injected runner hooks,
+  safe unavailable diagnostics by default, and provider-owned SSH readiness plus
+  `ssh`/`scp` push/pull when lab metadata includes an explicit guest SSH
+  channel. A fake-provider lab-mcp smoke job is implemented for CI contract
+  coverage without real VM prerequisites, and `ccc devices smoke --real-provider`
+  provides explicit opt-in real provider readiness smoke coverage without
+  starting devices. Remaining work is richer in-guest agent command execution
+  and provider-specific UX hardening around guest readiness.
 - Owner identity hardening is implemented: host CLI and in-container MCP now
   share a canonical profile/worktree-aware owner basis, with tests covering
   profile separation, worktree separation, broker CLI routing, and MCP context

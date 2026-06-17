@@ -1,7 +1,7 @@
 import { createHash } from "crypto";
 import { spawn, spawnSync } from "child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "fs";
-import { hostname } from "os";
+import { homedir, hostname } from "os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "path";
 
 export const DEFAULT_LAB_STATE_DIR = "/home/ccc/.ccc/labs";
@@ -14,6 +14,7 @@ const DEFAULT_FILE_POLICY = {
 const SECRET_FILE_RE = /^(?:\.env(?:\..*)?|\.npmrc|\.pypirc|\.netrc|id_rsa|id_dsa|id_ecdsa|id_ed25519|.*\.(?:pem|key|p12|pfx))$/i;
 const SUPPORTED_IMAGE_FORMATS = new Set(["qcow2", "raw"]);
 const DEFAULT_GUEST_ROOTS = ["/workspace", "/artifacts", "/tmp/ccc-lab"];
+const DEFAULT_SSH_CONNECT_TIMEOUT_SEC = 5;
 
 function nowIso(options = {}) {
     return options.now || new Date().toISOString();
@@ -100,6 +101,7 @@ function readLab(ctx, labId) {
     const file = metadataPath(ctx, labId);
     if (!existsSync(file)) return { ok: false, error: "lab-not-found", labId };
     const lab = readJson(file);
+    const guest = normalizeStoredGuest(ctx, lab.guest);
     const paths = ownerLabPaths(ctx, labId);
     const diskImage = join(paths.labDir, "disks", "root.qcow2");
     const disk = lab.image?.disk ? { ...lab.image.disk, path: diskImage } : lab.image?.disk;
@@ -109,6 +111,7 @@ function readLab(ctx, labId) {
             ...lab,
             id: labId,
             ownerId: ctx.owner,
+            guest,
             paths,
             image: { ...(lab.image || {}), diskImage, disk },
         },
@@ -181,6 +184,89 @@ function rejectSymlinkAncestors(root, candidate, label, options = {}) {
         if (!stat.isDirectory()) return { ok: false, error: `${label}-ancestor-not-directory`, sourcePath: candidateAbs, ancestorPath: current };
     }
     return { ok: true };
+}
+
+function safeSshText(value, label, pattern, maxLength) {
+    if (typeof value !== "string" || value.length === 0 || value.length > maxLength || /[\u0000-\u001f]/.test(value) || !pattern.test(value)) {
+        return { ok: false, error: `invalid-${label}` };
+    }
+    return { ok: true, value };
+}
+
+function resolveSshKeyPath(ctx, value) {
+    if (value === undefined || value === null || value === "") return { ok: true, path: null };
+    if (typeof value !== "string" || /[\u0000-\u001f]/.test(value) || value.includes("..")) {
+        return { ok: false, error: "invalid-guest-ssh-key-path" };
+    }
+    const candidate = resolve(isAbsolute(value) ? value : join(ctx.ownerRoot, value));
+    if (inside(ctx.stateRoot, candidate) && !inside(ctx.ownerRoot, candidate)) {
+        return { ok: false, error: "guest-ssh-key-path-outside-owner-scope" };
+    }
+    const allowedRoots = [ctx.ownerRoot, homedir()].map((root) => resolve(root));
+    if (!pathInsideAny(allowedRoots, candidate)) {
+        return { ok: false, error: "guest-ssh-key-path-outside-allowed-roots" };
+    }
+    const root = allowedRoots.find((allowedRoot) => inside(allowedRoot, candidate));
+    const ancestors = rejectSymlinkAncestors(root, candidate, "guest-ssh-key", { allowMissing: true });
+    if (!ancestors.ok) return { ok: false, error: ancestors.error };
+    try {
+        const stat = lstatSync(candidate);
+        if (stat.isSymbolicLink()) return { ok: false, error: "guest-ssh-key-symlink-rejected" };
+        if (!stat.isFile()) return { ok: false, error: "guest-ssh-key-not-file" };
+    } catch (error) {
+        if (error?.code === "ENOENT") return { ok: false, error: "guest-ssh-key-not-found" };
+        return { ok: false, error: "guest-ssh-key-stat-failed" };
+    }
+    return { ok: true, path: candidate };
+}
+
+function guestSshInput(args = {}) {
+    const nested = args.guestSsh && typeof args.guestSsh === "object" ? args.guestSsh : {};
+    return {
+        host: args.guestSshHost ?? nested.host,
+        port: args.guestSshPort ?? nested.port,
+        user: args.guestSshUser ?? nested.user,
+        keyPath: args.guestSshKeyPath ?? nested.keyPath,
+        readinessCommand: args.guestReadinessCommand ?? nested.readinessCommand,
+    };
+}
+
+function validateGuestSsh(ctx, args = {}) {
+    const input = guestSshInput(args);
+    const values = Object.values(input).filter((value) => value !== undefined && value !== null && value !== "");
+    if (values.length === 0) return { ok: true, ssh: null };
+    if (!input.host || !input.user) return { ok: false, error: "guest-ssh-requires-host-and-user" };
+    const host = safeSshText(String(input.host), "guest-ssh-host", /^[A-Za-z0-9._:-]+$/, 255);
+    if (!host.ok) return host;
+    const user = safeSshText(String(input.user), "guest-ssh-user", /^[A-Za-z0-9._-]+$/, 64);
+    if (!user.ok) return user;
+    const port = input.port === undefined || input.port === null || input.port === "" ? 22 : Number(input.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return { ok: false, error: "invalid-guest-ssh-port" };
+    const key = resolveSshKeyPath(ctx, input.keyPath);
+    if (!key.ok) return key;
+    const readinessCommand = input.readinessCommand === undefined || input.readinessCommand === null || input.readinessCommand === ""
+        ? "true"
+        : String(input.readinessCommand);
+    if (readinessCommand.length > 512 || /[\u0000-\u001f]/.test(readinessCommand)) {
+        return { ok: false, error: "invalid-guest-readiness-command" };
+    }
+    return {
+        ok: true,
+        ssh: {
+            host: host.value,
+            port,
+            user: user.value,
+            keyPath: key.path,
+            readinessCommand,
+        },
+    };
+}
+
+function normalizeStoredGuest(ctx, guest) {
+    if (!guest || typeof guest !== "object" || !guest.ssh) return guest;
+    const ssh = validateGuestSsh(ctx, { guestSsh: guest.ssh });
+    if (ssh.ok) return { ...guest, ssh: ssh.ssh };
+    return { ...guest, ssh: null, sshInvalid: { error: ssh.error } };
 }
 
 function validateImageSource(ctx, sourcePath, formatArgs = {}, label = "source-image") {
@@ -313,6 +399,125 @@ function publicGuestTransportResult(result) {
         return value;
     };
     return sanitize(result);
+}
+
+function defaultSyncCommandRunner(command, args, runOptions = {}) {
+    const result = spawnSync(command, args, { cwd: runOptions.cwd, env: runOptions.env, encoding: "utf8", timeout: runOptions.timeoutMs });
+    return {
+        ok: result.status === 0,
+        status: result.status,
+        stdout: result.stdout || "",
+        stderr: result.stderr || result.error?.message || "",
+        command,
+        args,
+    };
+}
+
+function sshCommandPaths(env = process.env, options = {}) {
+    return {
+        ssh: options.sshPath === null ? null : options.sshPath || commandPath("ssh", env),
+        scp: options.scpPath === null ? null : options.scpPath || commandPath("scp", env),
+    };
+}
+
+function sshBaseArgs(ssh) {
+    const args = [
+        "-o", "BatchMode=yes",
+        "-o", "StrictHostKeyChecking=accept-new",
+        "-o", `ConnectTimeout=${DEFAULT_SSH_CONNECT_TIMEOUT_SEC}`,
+        "-p", String(ssh.port || 22),
+    ];
+    if (ssh.keyPath) args.push("-i", ssh.keyPath);
+    return args;
+}
+
+function scpBaseArgs(ssh) {
+    const args = [
+        "-o", "BatchMode=yes",
+        "-o", "StrictHostKeyChecking=accept-new",
+        "-o", `ConnectTimeout=${DEFAULT_SSH_CONNECT_TIMEOUT_SEC}`,
+        "-P", String(ssh.port || 22),
+    ];
+    if (ssh.keyPath) args.push("-i", ssh.keyPath);
+    return args;
+}
+
+function sshDestination(ssh) {
+    return `${ssh.user}@${ssh.host}`;
+}
+
+function sshSafeGuestPath(path) {
+    return typeof path === "string" && /^\/[A-Za-z0-9._/-]*$/.test(path);
+}
+
+function sshRunner(options = {}) {
+    return options.sshCommandRunner || defaultSyncCommandRunner;
+}
+
+function runSshReadinessProbe(lab, options = {}) {
+    const ssh = lab.guest?.ssh;
+    if (!ssh) return null;
+    const paths = sshCommandPaths(options.env || process.env, options);
+    if (!paths.ssh) {
+        return {
+            ok: false,
+            ready: false,
+            checks: [{ name: "guest-ssh-readiness", status: "fail", reason: "ssh-command-missing" }],
+            diagnostics: { kind: "ssh-guest-readiness", available: false },
+        };
+    }
+    const runner = sshRunner(options);
+    const args = [...sshBaseArgs(ssh), sshDestination(ssh), ssh.readinessCommand || "true"];
+    const result = runner(paths.ssh, args, { cwd: lab.paths.labDir, env: options.env || process.env, timeoutMs: options.sshTimeoutMs || 10000 });
+    return {
+        ok: result?.ok === true,
+        ready: result?.ok === true,
+        checks: [{ name: "guest-ssh-readiness", status: result?.ok === true ? "pass" : "fail", exitStatus: result?.status ?? null }],
+        diagnostics: { kind: "ssh-guest-readiness", available: true, result: publicExecution(result) },
+    };
+}
+
+function defaultSshGuestTransportRunner(transport, contextArg = {}, options = {}) {
+    const lab = contextArg.lab;
+    const ssh = lab?.guest?.ssh;
+    if (!ssh) return null;
+    if (!sshSafeGuestPath(transport.guestPath)) {
+        return { ok: false, error: "guest-ssh-path-not-shell-safe" };
+    }
+    const paths = sshCommandPaths(contextArg.env || process.env, options);
+    if (!paths.ssh || !paths.scp) {
+        return { ok: false, error: "guest-ssh-transport-unavailable", missing: [!paths.ssh ? "ssh" : null, !paths.scp ? "scp" : null].filter(Boolean) };
+    }
+    const runner = sshRunner(options);
+    const destination = sshDestination(ssh);
+    if (transport.action === "push") {
+        const mkdirResult = runner(paths.ssh, [...sshBaseArgs(ssh), destination, `mkdir -p ${transport.guestPath}`], { cwd: lab.paths.labDir, env: contextArg.env || process.env, timeoutMs: options.sshTimeoutMs || 10000 });
+        if (mkdirResult?.ok !== true) return { ok: false, action: "push", step: "mkdir", result: mkdirResult };
+        const copyResult = runner(paths.scp, [...scpBaseArgs(ssh), "-r", `${transport.stagedPath}/.`, `${destination}:${transport.guestPath}/`], { cwd: lab.paths.labDir, env: contextArg.env || process.env, timeoutMs: options.sshTimeoutMs || 10000 });
+        return { ok: copyResult?.ok === true, action: "push", kind: "ssh-guest-transport", result: copyResult };
+    }
+    if (transport.action === "pull") {
+        const copyResult = runner(paths.scp, [...scpBaseArgs(ssh), "-r", `${destination}:${transport.guestPath}/.`, `${transport.destinationPath}/`], { cwd: lab.paths.labDir, env: contextArg.env || process.env, timeoutMs: options.sshTimeoutMs || 10000 });
+        return { ok: copyResult?.ok === true, action: "pull", kind: "ssh-guest-transport", result: copyResult };
+    }
+    return { ok: false, error: "unsupported-guest-ssh-transport-action", action: transport.action };
+}
+
+function guestTransportRunnerForLab(lab, options = {}) {
+    if (typeof options.guestTransportRunner === "function") return options.guestTransportRunner;
+    if (lab?.guest?.ssh) return (transportArg, contextArg) => defaultSshGuestTransportRunner(transportArg, contextArg, options);
+    return null;
+}
+
+function preflightGuestTransport(lab, transport, env, options = {}) {
+    if (!lab?.guest?.ssh || typeof options.guestTransportRunner === "function") return { ok: true };
+    if (!sshSafeGuestPath(transport.guestPath)) {
+        return { ok: false, error: "guest-ssh-path-not-shell-safe" };
+    }
+    const paths = sshCommandPaths(env || process.env, options);
+    const missing = [!paths.ssh ? "ssh" : null, !paths.scp ? "scp" : null].filter(Boolean);
+    if (missing.length > 0) return { ok: false, error: "guest-ssh-transport-unavailable", missing };
+    return { ok: true };
 }
 
 function defaultProcessExists(pid) {
@@ -493,6 +698,8 @@ export function createLab(args = {}, options = {}) {
     if (baseImage && !baseImage.ok) return baseImage;
     const source = baseImage ? { ok: true, path: baseImage.image.path } : boundedPath(ctx, args.sourceImage, "source-image");
     if (!source.ok) return source;
+    const guestSsh = validateGuestSsh(ctx, args);
+    if (!guestSsh.ok) return guestSsh;
     mkdirSync(join(labDir, "disks"), { recursive: true });
     mkdirSync(join(labDir, "snapshots"), { recursive: true });
     mkdirSync(join(labDir, "artifacts"), { recursive: true });
@@ -523,6 +730,9 @@ export function createLab(args = {}, options = {}) {
             exportsDir: join(ctx.ownerRoot, "exports", labId),
         },
         runtime: null,
+        guest: {
+            ssh: guestSsh.ssh,
+        },
         snapshots: [],
         fileOperations: [],
     };
@@ -630,15 +840,33 @@ function publicRuntime(runtime) {
     };
 }
 
+function publicGuest(guest) {
+    if (!guest || typeof guest !== "object" || !guest.ssh) return undefined;
+    const ssh = guest.ssh && typeof guest.ssh === "object"
+        ? {
+            host: guest.ssh.host,
+            port: guest.ssh.port,
+            user: guest.ssh.user,
+            keyConfigured: Boolean(guest.ssh.keyPath),
+            readinessCommandConfigured: Boolean(guest.ssh.readinessCommand),
+        }
+        : null;
+    return { ...guest, ssh };
+}
+
 function publicLab(lab) {
     const readiness = lab.runtimeState === "running"
         ? lab.readiness
         : lab.readiness ? { ...lab.readiness, latest: null } : lab.readiness;
-    return {
+    const result = {
         ...lab,
         readiness,
         runtime: publicRuntime(lab.runtime),
     };
+    const guest = publicGuest(lab.guest);
+    if (guest !== undefined) result.guest = guest;
+    else delete result.guest;
+    return result;
 }
 
 function publicQemuArgs(args) {
@@ -697,6 +925,9 @@ function publicReadinessProbeResult(result) {
             if (next.includes("qemu-monitor.sock")) {
                 next = next.replace(/unix:[^,\s]+qemu-monitor\.sock/g, "unix:<provider-internal-monitor>");
             }
+            if (/\/[^\s"'<>]+/.test(next)) {
+                next = next.replace(/\/[^\s"'<>]+/g, "<provider-internal>");
+            }
             if (/^-/.test(next) || next.startsWith("file=/") || next.startsWith("/")) {
                 return "<provider-internal>";
             }
@@ -743,7 +974,10 @@ function buildReadinessResult(lab, target, options = {}) {
         };
     }
     const probeRunner = options.readinessProbeRunner;
-    const rawProbe = typeof probeRunner === "function" ? publicReadinessProbeResult(probeRunner(lab, { target, checkedAt: timestamp })) : null;
+    const sshProbe = typeof probeRunner === "function" ? null : runSshReadinessProbe(lab, options);
+    const rawProbe = typeof probeRunner === "function"
+        ? publicReadinessProbeResult(probeRunner(lab, { target, checkedAt: timestamp }))
+        : sshProbe ? publicReadinessProbeResult(sshProbe) : null;
     const state = rawProbe ? readinessStateFromProbe(rawProbe) : "process-running";
     const probeChecks = Array.isArray(rawProbe?.checks) ? rawProbe.checks : [];
     return {
@@ -1166,13 +1400,19 @@ export function guestPush(args = {}, options = {}) {
     if (args.dryRun === true) {
         return { ok: true, ownerId: ctx.owner, dryRun: true, lab: publicLab(loaded.lab), transport, policy };
     }
-    const runner = options.guestTransportRunner;
+    const runner = guestTransportRunnerForLab(loaded.lab, options);
     if (typeof runner !== "function") {
         return { ok: false, error: "guest-transport-unavailable", reason: "no-bounded-guest-transport-runner-configured", transport, policy };
     }
+    const preflight = preflightGuestTransport(loaded.lab, transport, ctx.env, options);
+    if (!preflight.ok) return { ...preflight, transport, policy };
     const copied = copyPlanTo(plan, workspaceDir, args.replace !== false);
     if (!copied.ok) return copied;
     const result = publicGuestTransportResult(runner({ ...transport, stagedPath: copied.destinationPath }, { lab: loaded.lab, env: ctx.env }));
+    if (result === null) {
+        rmSync(copied.destinationPath, { recursive: true, force: true });
+        return { ok: false, error: "guest-transport-unavailable", reason: "no-bounded-guest-transport-runner-configured", transport: { ...transport, stagedPath: copied.destinationPath }, policy, cleanedStagedPath: true };
+    }
     if (!result?.ok) {
         rmSync(copied.destinationPath, { recursive: true, force: true });
         const failedAt = nowIso(options);
@@ -1226,15 +1466,21 @@ export function guestPull(args = {}, options = {}) {
     if (existsSync(destination.destinationPath)) {
         if (args.replace === false) return { ok: false, error: "guest-pull-destination-exists", destinationPath: destination.destinationPath };
     }
-    const runner = options.guestTransportRunner;
+    const runner = guestTransportRunnerForLab(loaded.lab, options);
     if (typeof runner !== "function") {
         return { ok: false, error: "guest-transport-unavailable", reason: "no-bounded-guest-transport-runner-configured", transport, policy };
     }
+    const preflight = preflightGuestTransport(loaded.lab, transport, ctx.env, options);
+    if (!preflight.ok) return { ...preflight, transport, policy };
     if (existsSync(destination.destinationPath)) {
         rmSync(destination.destinationPath, { recursive: true, force: true });
     }
     mkdirSync(destination.destinationPath, { recursive: true });
     const result = publicGuestTransportResult(runner(transport, { lab: loaded.lab, env: ctx.env }));
+    if (result === null) {
+        rmSync(destination.destinationPath, { recursive: true, force: true });
+        return { ok: false, error: "guest-transport-unavailable", reason: "no-bounded-guest-transport-runner-configured", transport, policy, cleanedDestination: true };
+    }
     if (!result?.ok) {
         rmSync(destination.destinationPath, { recursive: true, force: true });
         const failedAt = nowIso(options);

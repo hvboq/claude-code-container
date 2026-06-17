@@ -61,6 +61,16 @@ describe("lab-mcp foundation", () => {
             "lab_guest_push",
             "lab_guest_pull",
         ]));
+        const createTool = result.tools.find((tool) => tool.name === "lab_create");
+        expect(createTool?.inputSchema).toEqual(expect.objectContaining({
+            properties: expect.objectContaining({
+                guestSshHost: expect.objectContaining({ maxLength: 255 }),
+                guestSshPort: expect.objectContaining({ minimum: 1, maximum: 65535 }),
+                guestSshUser: expect.objectContaining({ maxLength: 64 }),
+                guestSshKeyPath: expect.objectContaining({ maxLength: 4096 }),
+                guestReadinessCommand: expect.objectContaining({ maxLength: 512 }),
+            }),
+        }));
     });
 
     it("reports unsupported by default and still stores named lab metadata", { timeout: TIMEOUT }, async () => {
