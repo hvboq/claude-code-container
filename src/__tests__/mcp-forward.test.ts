@@ -173,14 +173,11 @@ describe("buildMcpConfig", () => {
         expect(entry.args).toContain("--executablePath=/usr/bin/chromium");
     });
 
-    it("always includes x11-display with the expected direct-spawn shape", () => {
+    it("does not include the retired standalone x11-display server", () => {
         buildMcpConfig();
         const config = getWrittenConfig();
         const servers = config.mcpServers as Record<string, unknown>;
-        expect(servers["x11-display"]).toEqual({
-            command: "mise",
-            args: ["--no-config", "exec", "node@22", "--", "node", "/opt/ccc/x11-mcp/server.mjs"],
-        });
+        expect(servers["x11-display"]).toBeUndefined();
     });
 
     it("always includes device-lab with the expected direct-spawn shape", () => {
@@ -211,8 +208,8 @@ describe("buildMcpConfig", () => {
         expect(codexConfig).toContain('command = "mise"');
         expect(codexConfig).toContain('"--no-config"');
         expect(codexConfig).toContain('"--executablePath=/usr/bin/chromium"');
-        expect(codexConfig).toContain("[mcp_servers.x11-display]");
-        expect(codexConfig).toContain('"/opt/ccc/x11-mcp/server.mjs"');
+        expect(codexConfig).not.toContain("[mcp_servers.x11-display]");
+        expect(codexConfig).not.toContain('"/opt/ccc/x11-mcp/server.mjs"');
         expect(codexConfig).toContain("[mcp_servers.device-lab]");
         expect(codexConfig).toContain('"/opt/ccc/device-lab-mcp/server.mjs"');
         expect(codexConfig).toContain("[mcp_servers.lab]");
@@ -270,11 +267,9 @@ describe("buildMcpConfig", () => {
             'args = ["--no-config", "exec", "node@22", "--", "npx", "-y", "chrome-devtools-mcp"',
         );
         expect(codexConfig).toContain(
-            'args = ["--no-config", "exec", "node@22", "--", "node", "/opt/ccc/x11-mcp/server.mjs"]',
-        );
-        expect(codexConfig).toContain(
             'args = ["--no-config", "exec", "node@22", "--", "node", "/opt/ccc/device-lab-mcp/server.mjs"]',
         );
+        expect(codexConfig).not.toContain("/opt/ccc/x11-mcp/server.mjs");
         expect(codexConfig).toContain(
             'args = ["--no-config", "exec", "node@22", "--", "node", "/opt/ccc/lab-mcp/server.mjs"]',
         );
@@ -345,7 +340,7 @@ describe("buildMcpConfig", () => {
         buildMcpConfig();
         const codexConfig = getWrittenCodexConfig();
         expect(codexConfig.match(/\[mcp_servers\.chrome-devtools\]/g)).toHaveLength(1);
-        expect(codexConfig.match(/\[mcp_servers\.x11-display\]/g)).toHaveLength(1);
+        expect(codexConfig.match(/\[mcp_servers\.x11-display\]/g)).toBeNull();
         expect(codexConfig.match(/\[mcp_servers\.device-lab\]/g)).toHaveLength(1);
         expect(codexConfig.match(/\[mcp_servers\.lab\]/g)).toHaveLength(1);
         expect(codexConfig).not.toContain('args = ["old"]');
@@ -419,6 +414,28 @@ describe("buildMcpConfig", () => {
         const entry = servers["device-lab"] as { command: string; args: string[] };
         expect(entry.command).toBe("mise");
         expect(entry.args).toContain("/opt/ccc/device-lab-mcp/server.mjs");
+    });
+
+    it("does not forward host x11-display after retiring the standalone entry", () => {
+        existsSync.mockImplementation((p: string) => {
+            if (p.endsWith(".claude.json")) return true;
+            return false;
+        });
+        readFileSync.mockImplementation((p: string) => {
+            if (p.endsWith(".claude.json")) {
+                return JSON.stringify({
+                    mcpServers: {
+                        "x11-display": { command: "host-x11", args: [] },
+                    },
+                });
+            }
+            return "{}";
+        });
+        buildMcpConfig();
+        const config = getWrittenConfig();
+        const servers = config.mcpServers as Record<string, unknown>;
+        expect(servers["x11-display"]).toBeUndefined();
+        expect(servers["device-lab"]).toBeDefined();
     });
 
     it("does not forward host lab (ccc manages its own)", () => {

@@ -39,6 +39,11 @@ describe("device-lab MCP foundation and definitions", () => {
         expect(names).toContain("display_current");
         expect(names).toContain("display_screenshot");
         expect(names).toContain("display_click");
+        expect(names).toContain("display_double_click");
+        expect(names).toContain("display_key");
+        expect(names).toContain("display_type");
+        expect(names).toContain("display_scroll");
+        expect(names).toContain("display_cursor_position");
         expect(names).toContain("device_create");
         expect(names).toContain("device_attach");
         expect(names).toContain("device_detach");

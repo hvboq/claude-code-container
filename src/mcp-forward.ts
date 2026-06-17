@@ -24,12 +24,6 @@ const CHROME_DEVTOOLS_CONFIG: McpServerConfig = {
     ],
 };
 
-// X11 Display MCP config (always included, managed by ccc)
-const X11_DISPLAY_CONFIG: McpServerConfig = {
-    command: "mise",
-    args: ["--no-config", "exec", "node@22", "--", "node", "/opt/ccc/x11-mcp/server.mjs"],
-};
-
 // Device Lab MCP config (always included, managed by ccc)
 const DEVICE_LAB_CONFIG: McpServerConfig = {
     command: "mise",
@@ -245,16 +239,13 @@ export function buildMcpConfig(profile?: string): string[] {
     // 1. Always include chrome-devtools (ccc-managed)
     mcpServers["chrome-devtools"] = CHROME_DEVTOOLS_CONFIG;
 
-    // 2. Always include x11-display (ccc-managed)
-    mcpServers["x11-display"] = X11_DISPLAY_CONFIG;
-
-    // 3. Always include device-lab (ccc-managed)
+    // 2. Always include device-lab (ccc-managed, including display_* tools)
     mcpServers["device-lab"] = DEVICE_LAB_CONFIG;
 
-    // 4. Always include lab (ccc-managed)
+    // 3. Always include lab (ccc-managed)
     mcpServers["lab"] = LAB_CONFIG;
 
-    // 5. Forward host MCP servers
+    // 4. Forward host MCP servers
     const hostServers = readHostMcpServers();
     for (const [name, server] of Object.entries(hostServers)) {
         // Skip ccc-managed servers

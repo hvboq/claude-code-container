@@ -162,11 +162,12 @@ Patterns to avoid as defaults:
    - Not needed for Android `adb` or iOS `simctl` first versions.
 
 5. Current display target
-   - The existing X11 MCP should be folded into `device-lab-mcp` as a
-     non-creatable, always-current display target.
-   - X11 should support screenshot, click, key, type, scroll, and related screen
-     control tools.
-   - X11 should not expose create/delete lifecycle tools because it represents
+   - The existing X11 display controls are folded into `device-lab-mcp` as a
+     non-creatable, always-current display target, and generated CCC MCP config
+     no longer includes the standalone `x11-display` entry.
+   - X11 supports screenshot, click, key, type, scroll, cursor, and related
+     screen control tools through `device-lab` `display_*` tools.
+   - X11 does not expose create/delete lifecycle tools because it represents
      the current CCC container's display bridge rather than an inventory-managed
      VM or emulator.
 
@@ -902,7 +903,7 @@ Current-display tools:
 - `display_scroll`
 - `display_cursor_position`
 
-These should replace the standalone X11 MCP entry once compatibility is handled.
+These replace the standalone generated X11 MCP entry in CCC-managed MCP config.
 
 ## Backend plans
 
@@ -1549,8 +1550,8 @@ Container cleanup hook status:
 Test-suite structure hardening:
 
 - `src/__tests__/device-lab-mcp.foundation.test.ts` now owns common MCP
-  schema/lazy-start checks plus metadata-only X11, Android, iOS, Windows, and
-  macOS definition coverage.
+  schema/lazy-start checks plus metadata-only X11 display tools, Android, iOS,
+  Windows, and macOS definition coverage.
 - `src/__tests__/device-lab-mcp.broker.test.ts` now focuses on broker
   diagnostics, broker autolaunch tests, broker RPC, physical lease, physical
   attach/detach, and broker-routed lifecycle coverage.
@@ -1671,10 +1672,6 @@ Required hardening before treating the design as production-ready:
   `targetStatus` object and top-level aliases for `targetKind`, `creatable`,
   `attachable`, `runtimeState`, `readiness`, `leaseState`, and `sessionState`.
 
-Deferred cleanup:
-- Retire standalone `x11-display` only after compatibility coverage proves the
-  folded `device-lab-mcp` display tools cover the existing behavior.
-
 ## Milestones
 
 1. Foundation
@@ -1684,8 +1681,8 @@ Deferred cleanup:
 2. MCP integration
    - Register `device-lab` as CCC-managed MCP.
    - Verify normal CCC startup does not start any device process.
-   - Initially keep the standalone `x11-display` MCP for compatibility while
-     exposing equivalent `display_*` tools from `device-lab`.
+   - Retire the standalone generated `x11-display` MCP entry after exposing
+     equivalent `display_*` tools from `device-lab`.
 
 3. Android backend
    - Implement discovery, create, start, shell, screenshot, stop, delete.
@@ -1710,10 +1707,9 @@ Deferred cleanup:
      guest helper authentication, and cross-owner isolation.
 
 9. X11 consolidation
-   - Migrate callers from standalone `x11-display` tools to `device-lab`
-     `display_*` tools.
-   - Remove the standalone `x11-display` MCP entry only after compatibility and
-     test coverage are in place.
+   - Use `device-lab` `display_*` tools for current-display control.
+   - Keep legacy cleanup logic that removes stale generated `x11-display`
+     config tables during MCP config regeneration.
 
 ## Verification
 
