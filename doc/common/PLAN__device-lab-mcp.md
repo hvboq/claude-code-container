@@ -226,29 +226,33 @@ Lab-runner container profile status:
   non-starting readiness view for agents and users. `ccc labs shell` and
   `ccc labs run <command>` enter the built-in `lab-runner` profile without
   requiring the user to set `CCC_PROFILE`.
-- The default CCC container remains unchanged: it does not receive lab-runner
-  state mounts, `CCC_LAB_RUNNER` environment, `/dev/kvm`, `--group-add`, or
-  `--privileged`.
-- When `lab-runner` is selected, CCC mounts a per-container durable named
+- The default CCC container is also VM-capable when the host/runtime satisfies
+  the same bounded KVM gates. CCC mounts a per-container durable named volume,
+  injects `CCC_LAB_RUNNER=1`, `CCC_LAB_RUNNER_STATUS`, `CCC_LAB_STATE_DIR`, and
+  `CCC_LAB_NET_MODE=user`, and exposes `/dev/kvm` only on supported native
+  Linux/rootful runtimes. This lets agents call `lab-mcp` from the ordinary
+  project container without host shell control or user-provided environment
+  variables.
+- CCC mounts a per-container durable named
   volume at `/home/ccc/.ccc/labs` for lab metadata, VM disks, overlays, caches,
   snapshots, and artifacts. The volume name is derived from the container name,
-  so recreating the same profile container preserves named-lab state without
+  so recreating the same container/profile preserves named-lab state without
   sharing it with other CCC containers.
 - On native Linux Docker/rootful Podman with `/dev/kvm`, CCC adds only bounded
   KVM wiring: `--device /dev/kvm:/dev/kvm` and the detected KVM group via
   `--group-add`. It does not enable `--privileged`.
-- Because CCC containers currently use host networking, the ready `lab-runner`
-  profile does not expose `/dev/net/tun`; doing so would create a host-network
+- Because CCC containers currently use host networking, VM-capable containers
+  do not expose `/dev/net/tun`; doing so would create a host-network
   namespace TUN/TAP control surface. CCC instead sets `CCC_LAB_NET_MODE=user`
   and expects QEMU user-mode networking for in-container VM smoke and provider
-  flows. Unsupported lab-runner containers also receive that user-mode
-  networking diagnostic, but no container receives `/dev/net/tun` in this host
-  networking model; default CCC containers receive no lab-runner env at all.
-- On Docker Desktop, podman-machine, rootless Podman, non-Linux hosts, or hosts
-  without `/dev/kvm`, CCC still creates the lab-runner container with the
-  durable state volume and sets `CCC_LAB_RUNNER_STATUS=unsupported` plus a
-  reason. The later lab provider must report SKIP/unsupported instead of
-  falling back to host control.
+  flows. Unsupported containers also receive that user-mode networking
+  diagnostic, but no container receives `/dev/net/tun` in this host networking
+  model.
+- On Docker Desktop, podman-machine, rootless Docker/Podman, non-Linux hosts, or
+  hosts without `/dev/kvm`, CCC still creates containers with the durable state
+  volume and sets `CCC_LAB_RUNNER_STATUS=unsupported` plus a reason. The later
+  lab provider must report SKIP/unsupported instead of falling back to host
+  control.
 - The image now includes QEMU/KVM userland prerequisites (`qemu-system-x86`,
   `qemu-utils`, `ovmf`, and `cpu-checker`) so a supported lab-runner profile can
   run VMs without manual package installation.
@@ -256,8 +260,9 @@ Lab-runner container profile status:
   `device-lab-mcp`. It is always discoverable in generated Claude/Codex MCP
   config, but container-QEMU VM starts are gated by the internal
   `CCC_LAB_RUNNER=1` and `CCC_LAB_RUNNER_STATUS=ready` diagnostics injected by
-  CCC. Default containers therefore report provider unsupported rather than
-  receiving KVM or host-control privileges.
+  CCC. Default containers receive those diagnostics too, so they can run
+  container-QEMU labs when bounded KVM is available and otherwise report
+  unsupported/SKIP.
 - The initial container-QEMU provider stores owner-scoped named lab metadata
   under `/home/ccc/.ccc/labs` or `CCC_LAB_STATE_DIR`, supports `lab_status`,
   `lab_list`, `lab_image_list`, `lab_image_import`, `lab_create`, `lab_start`,

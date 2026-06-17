@@ -43,6 +43,7 @@ const {
     syncClipboardShims,
     ensureDockerRunning,
     ensureImage,
+    buildContainerVmRunConfig,
     buildLabRunnerRunConfig,
     getLabRunnerStateVolumeName,
     qualifyImageRefForRuntime,
@@ -69,10 +70,19 @@ function makeResult(
     return { pid: 1, output: [], stdout, stderr: "", status, signal: null };
 }
 
-// docker inspect Mounts JSON containing every credential mount destination
-// the runtime expects. Use this whenever a test wants the existing container
-// to pass the credential-mount drift check.
-function fullCredentialMountsJson(extra: Array<{ Source: string; Destination: string }> = []): string {
+// docker inspect Mounts JSON containing every required mount destination the
+// runtime expects. Use this whenever a test wants the existing container to
+// pass the mount-drift check.
+function fullCredentialMountsJson(
+    extra: Array<{ Source: string; Destination: string }> = [],
+    options: {
+        labState?: boolean;
+        status?: "ready" | "unsupported";
+        unsupportedReason?: string;
+        kvmDevice?: boolean;
+        groupAdd?: string[];
+    } = {},
+): string {
     const credMounts = getAllCredentialMounts().map((m) => ({
         Source: `/host${m.containerDir}`,
         Destination: m.containerDir,
@@ -84,7 +94,24 @@ function fullCredentialMountsJson(extra: Array<{ Source: string; Destination: st
     const clipboardMounts = [
         { Source: "/host/home/user/.ccc/clipboard-files", Destination: CLIPBOARD_FILES_CONTAINER_DIR },
     ];
-    return JSON.stringify([...credMounts, ...gitIdentityMounts, ...clipboardMounts, ...extra]);
+    const labStateMounts = options.labState === false
+        ? []
+        : [{ Source: "ccc-my-project-c7e2f75b53b9-lab-state", Destination: "/home/ccc/.ccc/labs" }];
+    const status = options.status || "ready";
+    const env = [
+        "CCC_LAB_RUNNER=1",
+        `CCC_LAB_RUNNER_STATUS=${status}`,
+        "CCC_LAB_STATE_DIR=/home/ccc/.ccc/labs",
+        "CCC_LAB_NET_MODE=user",
+    ];
+    if (options.unsupportedReason) env.push(`CCC_LAB_RUNNER_UNSUPPORTED_REASON=${options.unsupportedReason}`);
+    const devices = options.kvmDevice === false ? [] : [{ PathOnHost: "/dev/kvm", PathInContainer: "/dev/kvm" }];
+    const groupAdd = options.groupAdd ?? (status === "ready" && options.kvmDevice !== false ? ["108"] : []);
+    return JSON.stringify({
+        Mounts: [...credMounts, ...gitIdentityMounts, ...clipboardMounts, ...labStateMounts, ...extra],
+        Config: { Env: env },
+        HostConfig: { Devices: devices, GroupAdd: groupAdd },
+    });
 }
 
 describe("docker.ts module exports", () => {
@@ -406,6 +433,29 @@ describe("docker.ts module exports", () => {
             expect(buildLabRunnerRunConfig("work", "ccc-project")).toBeNull();
         });
 
+        it("returns ready container VM config for ordinary containers on native Linux with /dev/kvm", () => {
+            vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+            _setRuntimeInfoForTest({
+                runtime: "docker",
+                flavor: "docker-native",
+                remote: false,
+                rootless: false,
+            });
+            mockExistsSync.mockImplementation((p: string) => p === "/dev/kvm");
+            mockStatSync.mockReturnValue({ gid: 108 });
+
+            const config = buildContainerVmRunConfig("ccc-project");
+
+            expect(config).toEqual({
+                status: "ready",
+                stateVolumeName: "ccc-project-lab-state",
+                stateContainerDir: "/home/ccc/.ccc/labs",
+                kvmDevicePath: "/dev/kvm",
+                kvmGroupId: 108,
+                networkMode: "user",
+            });
+        });
+
         it("returns ready config for lab-runner on native Linux with /dev/kvm", () => {
             vi.spyOn(process, "platform", "get").mockReturnValue("linux");
             _setRuntimeInfoForTest({
@@ -477,7 +527,24 @@ describe("docker.ts module exports", () => {
             const config = buildLabRunnerRunConfig("lab-runner", "ccc-project");
 
             expect(config?.status).toBe("unsupported");
-            expect(config?.unsupportedReason).toMatch(/rootless Podman/);
+            expect(config?.unsupportedReason).toMatch(/podman-rootless/);
+            expect(config?.kvmDevicePath).toBeUndefined();
+        });
+
+        it("reports unsupported for rootless Docker", () => {
+            vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+            _setRuntimeInfoForTest({
+                runtime: "docker",
+                flavor: "docker-rootless",
+                remote: false,
+                rootless: true,
+            });
+            mockExistsSync.mockImplementation((p: string) => p === "/dev/kvm");
+
+            const config = buildContainerVmRunConfig("ccc-project");
+
+            expect(config?.status).toBe("unsupported");
+            expect(config?.unsupportedReason).toMatch(/docker-rootless/);
             expect(config?.kvmDevicePath).toBeUndefined();
         });
 
@@ -881,7 +948,54 @@ describe("docker.ts module exports", () => {
                 (c: unknown[]) => c[0] === "docker" && (c[1] as string[])[0] === "run"
             );
             expect(runCall).toBeDefined();
-            expect((runCall![1] as string[]).some((arg) => /^CCC_DEVICE_LAB_OWNER_BASIS=ccc-/.test(arg))).toBe(true);
+            const runArgs = runCall![1] as string[];
+            expect(runArgs.some((arg) => /^CCC_DEVICE_LAB_OWNER_BASIS=ccc-/.test(arg))).toBe(true);
+            expect(runArgs).toContain(`${name}-lab-state:/home/ccc/.ccc/labs`);
+            expect(runArgs).toContain("CCC_LAB_RUNNER=1");
+            expect(runArgs).toContain("CCC_LAB_RUNNER_STATUS=unsupported");
+            expect(runArgs).toContain("CCC_LAB_NET_MODE=user");
+            expect(runArgs).not.toContain("--device");
+            expect(runArgs).not.toContain("/dev/kvm:/dev/kvm");
+            expect(runArgs).not.toContain("/dev/net/tun:/dev/net/tun");
+            expect(runArgs).not.toContain("--privileged");
+        });
+
+        it("creates an ordinary container with durable lab state and KVM when supported", () => {
+            vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+            _setRuntimeInfoForTest({
+                runtime: "docker",
+                flavor: "docker-native",
+                remote: false,
+                rootless: false,
+            });
+            mockExistsSync.mockImplementation((p: string) => p === "/dev/kvm");
+            mockStatSync.mockReturnValue({ gid: 108 });
+
+            spawnSyncMock
+                .mockReturnValueOnce(makeResult(0, "sha256:abc\n")) // isImageExists
+                .mockReturnValueOnce(makeResult(0, "<no value>\n")) // getImageLabel -> dev build
+                .mockReturnValueOnce(makeResult(0, ""))             // isContainerExists -> false
+                .mockReturnValueOnce(makeResult(0, ""))             // isContainerRunning -> false
+                .mockReturnValueOnce(makeResult(0, ""))             // isContainerExists -> false
+                .mockReturnValue(makeResult(0));                     // docker run
+
+            const name = startProjectContainer(projectPath, ensureDirs);
+            expect(name).not.toMatch(/--p--lab-runner$/);
+
+            const runCall = spawnSyncMock.mock.calls.find(
+                (c: unknown[]) => c[0] === "docker" && (c[1] as string[])[0] === "run"
+            );
+            const runArgs = runCall![1] as string[];
+            expect(runArgs).toContain(`${name}-lab-state:/home/ccc/.ccc/labs`);
+            expect(runArgs).toContain("CCC_LAB_RUNNER=1");
+            expect(runArgs).toContain("CCC_LAB_RUNNER_STATUS=ready");
+            expect(runArgs).toContain("CCC_LAB_NET_MODE=user");
+            expect(runArgs).toContain("--device");
+            expect(runArgs).toContain("/dev/kvm:/dev/kvm");
+            expect(runArgs).toContain("--group-add");
+            expect(runArgs).toContain("108");
+            expect(runArgs).not.toContain("/dev/net/tun:/dev/net/tun");
+            expect(runArgs).not.toContain("--privileged");
         });
 
         it("creates lab-runner profile container with durable lab state and KVM when supported", () => {
@@ -1151,7 +1265,7 @@ describe("docker.ts module exports", () => {
             expect(stopCall).toBeDefined();
         });
 
-        it("recreates existing lab-runner container when durable lab state mount is missing", () => {
+        it("recreates existing default container when durable lab state mount is missing", () => {
             vi.spyOn(process, "platform", "get").mockReturnValue("linux");
             _setRuntimeInfoForTest({
                 runtime: "docker",
@@ -1166,14 +1280,14 @@ describe("docker.ts module exports", () => {
                 .mockReturnValueOnce(makeResult(0, "sha256:abc\n")) // isImageExists
                 .mockReturnValueOnce(makeResult(0, "<no value>\n")) // getImageLabel
                 .mockReturnValueOnce(makeResult(0, "abc123\n"))     // isContainerExists -> exists
-                .mockReturnValueOnce(makeResult(0, fullCredentialMountsJson())) // inspect -> missing lab state mount
+                .mockReturnValueOnce(makeResult(0, fullCredentialMountsJson([], { labState: false }))) // inspect -> missing lab state mount
                 .mockReturnValueOnce(makeResult(0))                  // docker stop
                 .mockReturnValueOnce(makeResult(0))                  // docker rm
                 .mockReturnValueOnce(makeResult(0, ""))              // isContainerRunning -> false
                 .mockReturnValueOnce(makeResult(0, ""))              // isContainerExists -> false
                 .mockReturnValueOnce(makeResult(0));                 // docker run
 
-            startProjectContainer(projectPath, ensureDirs, undefined, undefined, "lab-runner");
+            startProjectContainer(projectPath, ensureDirs);
 
             const stopCall = spawnSyncMock.mock.calls.find(
                 (c: unknown[]) => c[0] === "docker" && (c[1] as string[])[0] === "stop"
@@ -1183,6 +1297,69 @@ describe("docker.ts module exports", () => {
             );
             expect(stopCall).toBeDefined();
             expect(runCall).toBeDefined();
+        });
+
+        it("recreates existing default container when VM contract changes from unsupported to ready", () => {
+            vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+            _setRuntimeInfoForTest({
+                runtime: "docker",
+                flavor: "docker-native",
+                remote: false,
+                rootless: false,
+            });
+            mockExistsSync.mockImplementation((p: string) => p === "/dev/kvm");
+            mockStatSync.mockReturnValue({ gid: 108 });
+
+            spawnSyncMock
+                .mockReturnValueOnce(makeResult(0, "sha256:abc\n")) // isImageExists
+                .mockReturnValueOnce(makeResult(0, "<no value>\n")) // getImageLabel
+                .mockReturnValueOnce(makeResult(0, "abc123\n"))     // isContainerExists -> exists
+                .mockReturnValueOnce(makeResult(0, fullCredentialMountsJson([], {
+                    status: "unsupported",
+                    unsupportedReason: "/dev/kvm is not available on the container host",
+                    kvmDevice: false,
+                }))) // inspect -> stale unsupported VM contract
+                .mockReturnValueOnce(makeResult(0))                  // docker stop
+                .mockReturnValueOnce(makeResult(0))                  // docker rm
+                .mockReturnValueOnce(makeResult(0, ""))              // isContainerRunning -> false
+                .mockReturnValueOnce(makeResult(0, ""))              // isContainerExists -> false
+                .mockReturnValueOnce(makeResult(0));                 // docker run
+
+            startProjectContainer(projectPath, ensureDirs);
+
+            const stopCall = spawnSyncMock.mock.calls.find(
+                (c: unknown[]) => c[0] === "docker" && (c[1] as string[])[0] === "stop"
+            );
+            expect(stopCall).toBeDefined();
+        });
+
+        it("recreates existing default container when VM contract changes from ready to unsupported", () => {
+            vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+            _setRuntimeInfoForTest({
+                runtime: "docker",
+                flavor: "docker-native",
+                remote: false,
+                rootless: false,
+            });
+            mockExistsSync.mockReturnValue(false);
+
+            spawnSyncMock
+                .mockReturnValueOnce(makeResult(0, "sha256:abc\n")) // isImageExists
+                .mockReturnValueOnce(makeResult(0, "<no value>\n")) // getImageLabel
+                .mockReturnValueOnce(makeResult(0, "abc123\n"))     // isContainerExists -> exists
+                .mockReturnValueOnce(makeResult(0, fullCredentialMountsJson())) // inspect -> stale ready VM contract
+                .mockReturnValueOnce(makeResult(0))                  // docker stop
+                .mockReturnValueOnce(makeResult(0))                  // docker rm
+                .mockReturnValueOnce(makeResult(0, ""))              // isContainerRunning -> false
+                .mockReturnValueOnce(makeResult(0, ""))              // isContainerExists -> false
+                .mockReturnValueOnce(makeResult(0));                 // docker run
+
+            startProjectContainer(projectPath, ensureDirs);
+
+            const stopCall = spawnSyncMock.mock.calls.find(
+                (c: unknown[]) => c[0] === "docker" && (c[1] as string[])[0] === "stop"
+            );
+            expect(stopCall).toBeDefined();
         });
 
         it("reuses container when extraMounts are present and all mounts exist", () => {

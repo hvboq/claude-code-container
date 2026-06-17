@@ -49,7 +49,7 @@ describe("lab-runner admin CLI helpers", () => {
             kvmDevicePath: "/dev/kvm",
             kvmGroupId: 108,
             networkMode: "user",
-            defaultContainerUnprivileged: true,
+            defaultContainerVmCapable: true,
             startCommands: {
                 shell: "ccc labs shell",
                 run: "ccc labs run <command>",
@@ -72,14 +72,16 @@ describe("lab-runner admin CLI helpers", () => {
 
     it("formats non-starting status and smoke output for users and agents", () => {
         const status = formatLabRunnerStatus("/project/example");
-        expect(status).toContain("default container: unprivileged");
+        expect(status).toContain("default container: VM-capable when supported");
+        expect(status).toContain("safety: no --privileged and no host TUN exposure");
         expect(status).toContain("vm networking: user (QEMU user-mode; no host TUN exposure)");
         expect(status).toContain("startup policy: lazy; this status check does not start labs or VMs");
         expect(status).toContain("shell: ccc labs shell");
         expect(status).toContain("mcp: call lab_status");
 
         const smoke = formatLabRunnerSmoke("/project/example");
-        expect(smoke).toContain("default-container-isolation: PASS");
+        expect(smoke).toContain("default-container-vm-config: PASS");
+        expect(smoke).toContain("default-container-safety: PASS no --privileged or host TUN exposure");
         expect(smoke).toContain("durable-lab-state: PASS");
         expect(smoke).toContain("nested-kvm: PASS /dev/kvm group=108");
         expect(smoke).toContain("vm-network: PASS user networking (no host TUN exposure)");

@@ -416,6 +416,19 @@ describe("container-runtime", () => {
     });
 
     describe("getRuntimeInfo caching", () => {
+        it("detects linux rootless docker", () => {
+            process.env.CCC_RUNTIME = "docker";
+            spawnSyncMock
+                .mockReturnValueOnce(result(0, "Docker version 27.1.1, build abc\n"))
+                .mockReturnValueOnce(result(0, "Docker Engine - Community\n"))
+                .mockReturnValueOnce(result(0, "[\"name=rootless\"]\n"));
+
+            const info = getRuntimeInfo();
+            expect(info.runtime).toBe("docker");
+            expect(info.rootless).toBe(true);
+            expect(info.flavor).toBe("docker-rootless");
+        });
+
         it("detects linux rootless podman and derives the user socket path", () => {
             process.env.CCC_RUNTIME = "podman";
             process.env.XDG_RUNTIME_DIR = "/run/user/1001";

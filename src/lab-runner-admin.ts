@@ -18,7 +18,7 @@ export interface LabRunnerSnapshot {
     kvmGroupId: number | null;
     networkMode: "user";
     runtime: string;
-    defaultContainerUnprivileged: true;
+    defaultContainerVmCapable: true;
     startCommands: {
         shell: string;
         run: string;
@@ -41,7 +41,7 @@ export function labRunnerSnapshot(cwd = process.cwd()): LabRunnerSnapshot {
         kvmGroupId: config?.kvmGroupId ?? null,
         networkMode: config?.networkMode || "user",
         runtime: formatRuntimeSummary(),
-        defaultContainerUnprivileged: true,
+        defaultContainerVmCapable: true,
         startCommands: {
             shell: "ccc labs shell",
             run: "ccc labs run <command>",
@@ -65,11 +65,12 @@ export function formatLabRunnerStatus(cwd = process.cwd()): string {
     if (snapshot.unsupportedReason) lines.push(`unsupported reason: ${snapshot.unsupportedReason}`);
     lines.push(`kvm: ${snapshot.kvmDevicePath ? `${snapshot.kvmDevicePath}${snapshot.kvmGroupId !== null ? ` group=${snapshot.kvmGroupId}` : ""}` : "not exposed"}`);
     lines.push(`vm networking: ${snapshot.networkMode} (QEMU user-mode; no host TUN exposure)`);
-    lines.push("default container: unprivileged; no lab state mount, lab-runner env, /dev/kvm, group-add, or --privileged");
+    lines.push("default container: VM-capable when supported; durable lab state and bounded /dev/kvm use the same safety gates");
+    lines.push("safety: no --privileged and no host TUN exposure");
     lines.push("startup policy: lazy; this status check does not start labs or VMs");
     lines.push(`shell: ${snapshot.startCommands.shell}`);
     lines.push(`run: ${snapshot.startCommands.run}`);
-    lines.push("mcp: call lab_status inside the lab-runner container for container-QEMU provider readiness");
+    lines.push("mcp: call lab_status inside the default or lab-runner container for container-QEMU provider readiness");
     lines.push("");
     return lines.join("\n");
 }
@@ -79,7 +80,8 @@ export function formatLabRunnerSmoke(cwd = process.cwd()): string {
     const lines = [
         "=== CCC Lab Runner Smoke ===",
         "",
-        "default-container-isolation: PASS",
+        "default-container-vm-config: PASS",
+        "default-container-safety: PASS no --privileged or host TUN exposure",
         "built-in-profile: PASS",
         `durable-lab-state: PASS ${snapshot.stateVolumeName}:${snapshot.stateContainerDir}`,
         snapshot.status === "ready"

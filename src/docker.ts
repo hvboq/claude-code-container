@@ -52,6 +52,11 @@ export interface DockerRunArgsOptions {
     extraMounts?: Array<{ hostPath: string; containerPath: string }>;
     clipboardPortFile?: string;
     clipboardFilesHostDir?: string;
+    /**
+     * Optional in-container QEMU/KVM contract. Despite the historical
+     * `labRunner` name, this is now used for ordinary containers too so
+     * lab-mcp can run from the default CCC container when the host supports it.
+     */
     labRunner?: LabRunnerRunConfig | null;
     deviceLabOwnerBasis?: string;
     /**
@@ -206,9 +211,7 @@ export function getLabRunnerStateVolumeName(containerName: string): string {
     return `${containerName}-lab-state`;
 }
 
-export function buildLabRunnerRunConfig(profile: string | undefined, containerName: string): LabRunnerRunConfig | null {
-    if (!isLabRunnerProfile(profile)) return null;
-
+export function buildContainerVmRunConfig(containerName: string): LabRunnerRunConfig {
     const stateVolumeName = getLabRunnerStateVolumeName(containerName);
     const unsupportedReason = getLabRunnerUnsupportedReason();
     if (unsupportedReason) {
@@ -239,6 +242,11 @@ export function buildLabRunnerRunConfig(profile: string | undefined, containerNa
     };
 }
 
+export function buildLabRunnerRunConfig(profile: string | undefined, containerName: string): LabRunnerRunConfig | null {
+    if (!isLabRunnerProfile(profile)) return null;
+    return buildContainerVmRunConfig(containerName);
+}
+
 export function getLabRunnerUnsupportedReason(): string | null {
     const info = getRuntimeInfo();
     if (process.platform !== "linux") {
@@ -247,8 +255,8 @@ export function getLabRunnerUnsupportedReason(): string | null {
     if (info.remote) {
         return `${info.flavor} is VM-backed; nested KVM is not exposed to CCC containers by default`;
     }
-    if (info.runtime === "podman" && info.rootless) {
-        return "rootless Podman cannot safely expose /dev/kvm to the lab-runner container";
+    if (info.rootless) {
+        return `${info.flavor} cannot safely expose /dev/kvm to the CCC container`;
     }
     if (!existsSync("/dev/kvm")) {
         return "/dev/kvm is not available on the container host";
@@ -540,34 +548,82 @@ export function syncClipboardShims(containerName: string, distDir: string): void
     }
 }
 
+function envMap(values: unknown): Map<string, string> {
+    const map = new Map<string, string>();
+    if (!Array.isArray(values)) return map;
+    for (const value of values) {
+        const text = String(value);
+        const idx = text.indexOf("=");
+        if (idx > 0) map.set(text.slice(0, idx), text.slice(idx + 1));
+    }
+    return map;
+}
+
+function hasKvmDevice(devices: unknown): boolean {
+    return JSON.stringify(devices ?? []).includes("/dev/kvm");
+}
+
+function groupAddIncludes(groupAdd: unknown, groupId: number): boolean {
+    if (!Array.isArray(groupAdd)) return false;
+    return groupAdd.map(String).includes(String(groupId));
+}
+
 /**
- * Check if a container has all the required volume mounts.
+ * Check if an existing container has the required mounts and immutable VM
+ * contract. Env, device, and group wiring cannot be changed by `docker start`,
+ * so stale containers are recreated.
  */
-function containerHasMounts(
+function containerMatchesRunContract(
     containerName: string,
     requiredMounts: Array<{ hostPath: string; containerPath: string }>,
+    labRunner: LabRunnerRunConfig,
 ): boolean {
     const result = spawnSync(
         runtimeCli(),
-        ["inspect", "-f", "{{json .Mounts}}", containerName],
+        ["inspect", "-f", "{{json .}}", containerName],
         { encoding: "utf-8", stdio: ["pipe", "pipe", "pipe"] },
     );
     if (result.status !== 0) return false;
 
     try {
-        const mounts = JSON.parse((result.stdout ?? "").trim()) as Array<{
+        const inspected = JSON.parse((result.stdout ?? "").trim()) as {
+            Mounts?: Array<{ Source: string; Destination: string }>;
+            Config?: { Env?: string[] };
+            HostConfig?: { Devices?: unknown; GroupAdd?: unknown };
+        };
+        const mounts = inspected.Mounts || [];
+        const env = envMap(inspected.Config?.Env);
+        const devices = inspected.HostConfig?.Devices;
+        const groupAdd = inspected.HostConfig?.GroupAdd;
+        const destinations = new Set(mounts.map((m: {
             Source: string;
             Destination: string;
-        }>;
-        const destinations = new Set(mounts.map((m) => m.Destination));
+        }) => m.Destination));
         for (const req of requiredMounts) {
             if (!destinations.has(req.containerPath)) {
                 if (process.env.DEBUG) {
-                    console.error(`[ccc:debug] containerHasMounts: missing ${req.containerPath}`);
-                    console.error(`[ccc:debug] containerHasMounts: container destinations: ${[...destinations].join(", ")}`);
+                    console.error(`[ccc:debug] containerMatchesRunContract: missing ${req.containerPath}`);
+                    console.error(`[ccc:debug] containerMatchesRunContract: container destinations: ${[...destinations].join(", ")}`);
                 }
                 return false;
             }
+        }
+        const failContract = (reason: string) => {
+            if (process.env.DEBUG) console.error(`[ccc:debug] containerMatchesRunContract: ${reason}`);
+            return false;
+        };
+        if (env.get("CCC_LAB_RUNNER") !== "1") return failContract("missing CCC_LAB_RUNNER=1");
+        if (env.get("CCC_LAB_RUNNER_STATUS") !== labRunner.status) return failContract(`CCC_LAB_RUNNER_STATUS is ${env.get("CCC_LAB_RUNNER_STATUS") || "unset"}, expected ${labRunner.status}`);
+        if (env.get("CCC_LAB_STATE_DIR") !== labRunner.stateContainerDir) return failContract(`CCC_LAB_STATE_DIR is ${env.get("CCC_LAB_STATE_DIR") || "unset"}, expected ${labRunner.stateContainerDir}`);
+        if (env.get("CCC_LAB_NET_MODE") !== labRunner.networkMode) return failContract(`CCC_LAB_NET_MODE is ${env.get("CCC_LAB_NET_MODE") || "unset"}, expected ${labRunner.networkMode}`);
+        if (labRunner.unsupportedReason && env.get("CCC_LAB_RUNNER_UNSUPPORTED_REASON") !== labRunner.unsupportedReason) return failContract("unsupported reason changed");
+        if (!labRunner.unsupportedReason && env.has("CCC_LAB_RUNNER_UNSUPPORTED_REASON")) return failContract("stale unsupported reason env");
+        if (labRunner.status === "ready") {
+            if (!hasKvmDevice(devices)) return failContract("missing /dev/kvm device");
+            if (labRunner.kvmGroupId !== undefined && !groupAddIncludes(groupAdd, labRunner.kvmGroupId)) return failContract(`missing kvm group ${labRunner.kvmGroupId}`);
+        } else {
+            if (hasKvmDevice(devices)) return failContract("stale /dev/kvm device on unsupported config");
+            if (Array.isArray(groupAdd) && groupAdd.length > 0) return failContract("stale group-add on unsupported config");
         }
         return true;
     } catch {
@@ -670,7 +726,7 @@ export function startProjectContainer(
     // registry would silently miss that tool's auth dir on subsequent runs.
     if (isContainerExists(containerName)) {
         const gitIdentityMounts = getHostGitIdentityMounts();
-        const labRunner = buildLabRunnerRunConfig(profile, containerName);
+        const labRunner = buildContainerVmRunConfig(containerName);
         const requiredMounts: Array<{ hostPath: string; containerPath: string }> = [
             ...getAllCredentialMounts().map((m) => ({
                 // hostPath isn't checked — only containerPath matters
@@ -681,15 +737,13 @@ export function startProjectContainer(
             ...(extraMounts ?? []),
             { hostPath: CLIPBOARD_FILES_DIR, containerPath: CLIPBOARD_FILES_CONTAINER_DIR },
         ];
-        if (labRunner) {
-            requiredMounts.push({
-                hostPath: labRunner.stateVolumeName,
-                containerPath: labRunner.stateContainerDir,
-            });
-        }
-        if (!containerHasMounts(containerName, requiredMounts)) {
+        requiredMounts.push({
+            hostPath: labRunner.stateVolumeName,
+            containerPath: labRunner.stateContainerDir,
+        });
+        if (!containerMatchesRunContract(containerName, requiredMounts, labRunner)) {
             if (debug) {
-                console.error(`[ccc:debug] Container ${containerName} missing required mounts:`);
+                console.error(`[ccc:debug] Container ${containerName} missing required mounts or VM run contract:`);
                 for (const m of requiredMounts) {
                     console.error(`[ccc:debug]   required destination: ${m.containerPath}`);
                 }
@@ -750,8 +804,8 @@ export function startProjectContainer(
         }
     }
 
-    const labRunner = buildLabRunnerRunConfig(profile, containerName);
-    if (labRunner?.status === "unsupported") {
+    const labRunner = buildContainerVmRunConfig(containerName);
+    if (isLabRunnerProfile(profile) && labRunner.status === "unsupported") {
         console.warn(`[ccc] lab-runner profile requested but nested VM support is unavailable: ${labRunner.unsupportedReason}`);
         console.warn("[ccc] lab state volume will still be mounted; lab-mcp should report this provider as unsupported/SKIP.");
     }
