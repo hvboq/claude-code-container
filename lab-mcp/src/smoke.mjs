@@ -5,11 +5,13 @@ import { fileURLToPath } from "url";
 import {
     createLab,
     deleteLab,
+    guestExec,
     guestPull,
     guestPush,
     importImage,
     labProviderStatus,
     materializeDisk,
+    ownerId,
     probeReadiness,
     snapshotLab,
     startLab,
@@ -30,6 +32,10 @@ function defaultGuestTransportRunner(transport) {
         writeFileSync(join(transport.destinationPath, "logs", "smoke.txt"), "ok");
     }
     return { ok: true, action: transport.action };
+}
+
+function defaultSshCommandRunner(command, args) {
+    return { ok: true, status: 0, stdout: "ok", stderr: "", command, args };
 }
 
 function assertOk(name, result) {
@@ -71,6 +77,9 @@ export async function runLabMcpSmoke(options = {}) {
         kvmAvailable: true,
         commandRunner: options.commandRunner || defaultCommandRunner,
         guestTransportRunner: options.guestTransportRunner || defaultGuestTransportRunner,
+        sshPath: "/usr/bin/ssh",
+        scpPath: "/usr/bin/scp",
+        sshCommandRunner: options.sshCommandRunner || defaultSshCommandRunner,
         processExists: options.processExists || (() => true),
         allowedWorkspaceRoots: [workspace],
     };
@@ -95,6 +104,10 @@ export async function runLabMcpSmoke(options = {}) {
         mkdirSync(join(stateRoot, "images"), { recursive: true });
         writeFileSync(join(stateRoot, "images", "base.qcow2"), "base");
         writeFileSync(join(workspace, "README.md"), "smoke");
+        const ownerRoot = join(stateRoot, "owners", ownerId(env));
+        mkdirSync(join(ownerRoot, "keys"), { recursive: true });
+        const sshKeyPath = join(ownerRoot, "keys", "id_ed25519");
+        writeFileSync(sshKeyPath, "fake-key");
 
         step("provider-status", () => {
             const status = labProviderStatus(baseOptions);
@@ -111,6 +124,10 @@ export async function runLabMcpSmoke(options = {}) {
             name: "Smoke VM",
             labId: "smoke-vm",
             baseImageId: "smoke-base",
+            guestSshHost: "127.0.0.1",
+            guestSshPort: 2222,
+            guestSshUser: "ccc",
+            guestSshKeyPath: sshKeyPath,
         }, baseOptions)));
         step("disk-materialize", () => assertOk("disk-materialize", materializeDisk({ labId: "smoke-vm" }, baseOptions)));
         step("lab-start", () => assertOk("lab-start", startLab({ labId: "smoke-vm" }, baseOptions)));
@@ -124,6 +141,10 @@ export async function runLabMcpSmoke(options = {}) {
             labId: "smoke-vm",
             guestPath: "/artifacts/smoke",
             destinationPath: "smoke-pull",
+        }, baseOptions)));
+        step("guest-exec", () => assertOk("guest-exec", guestExec({
+            labId: "smoke-vm",
+            command: "true",
         }, baseOptions)));
         step("lab-stop", () => assertOk("lab-stop", stopLab({
             labId: "smoke-vm",

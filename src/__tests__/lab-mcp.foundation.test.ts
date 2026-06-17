@@ -60,6 +60,7 @@ describe("lab-mcp foundation", () => {
             "lab_export_artifacts",
             "lab_guest_push",
             "lab_guest_pull",
+            "lab_guest_exec",
         ]));
         const createTool = result.tools.find((tool) => tool.name === "lab_create");
         expect(createTool?.inputSchema).toEqual(expect.objectContaining({
@@ -69,6 +70,14 @@ describe("lab-mcp foundation", () => {
                 guestSshUser: expect.objectContaining({ maxLength: 64 }),
                 guestSshKeyPath: expect.objectContaining({ maxLength: 4096 }),
                 guestReadinessCommand: expect.objectContaining({ maxLength: 512 }),
+            }),
+        }));
+        const guestExecTool = result.tools.find((tool) => tool.name === "lab_guest_exec");
+        expect(guestExecTool?.inputSchema).toEqual(expect.objectContaining({
+            required: ["labId", "command"],
+            properties: expect.objectContaining({
+                command: expect.objectContaining({ maxLength: 4096 }),
+                timeoutMs: expect.objectContaining({ minimum: 1, maximum: 600000 }),
             }),
         }));
     });

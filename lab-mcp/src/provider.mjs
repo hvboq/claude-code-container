@@ -15,6 +15,9 @@ const SECRET_FILE_RE = /^(?:\.env(?:\..*)?|\.npmrc|\.pypirc|\.netrc|id_rsa|id_ds
 const SUPPORTED_IMAGE_FORMATS = new Set(["qcow2", "raw"]);
 const DEFAULT_GUEST_ROOTS = ["/workspace", "/artifacts", "/tmp/ccc-lab"];
 const DEFAULT_SSH_CONNECT_TIMEOUT_SEC = 5;
+const DEFAULT_GUEST_EXEC_TIMEOUT_MS = 30000;
+const MAX_GUEST_EXEC_TIMEOUT_MS = 600000;
+const MAX_GUEST_EXEC_COMMAND_LENGTH = 4096;
 
 function nowIso(options = {}) {
     return options.now || new Date().toISOString();
@@ -518,6 +521,59 @@ function preflightGuestTransport(lab, transport, env, options = {}) {
     const missing = [!paths.ssh ? "ssh" : null, !paths.scp ? "scp" : null].filter(Boolean);
     if (missing.length > 0) return { ok: false, error: "guest-ssh-transport-unavailable", missing };
     return { ok: true };
+}
+
+function validateGuestCommand(value) {
+    if (typeof value !== "string" || value.trim().length === 0) return { ok: false, error: "missing-guest-command" };
+    if (value.length > MAX_GUEST_EXEC_COMMAND_LENGTH || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(value)) {
+        return { ok: false, error: "invalid-guest-command" };
+    }
+    return { ok: true, command: value };
+}
+
+function boundedTimeout(value, fallback = DEFAULT_GUEST_EXEC_TIMEOUT_MS) {
+    if (value === undefined || value === null || value === "") return fallback;
+    const parsed = Number(value);
+    if (!Number.isInteger(parsed) || parsed < 1) return fallback;
+    return Math.min(parsed, MAX_GUEST_EXEC_TIMEOUT_MS);
+}
+
+function redactProviderString(value, lab, ssh, extraProviderPaths = []) {
+    if (typeof value !== "string") return value;
+    let next = value;
+    const providerPaths = [
+        ssh?.keyPath,
+        lab?.paths?.labDir,
+        lab?.paths?.workspaceDir,
+        lab?.paths?.artifactsDir,
+        lab?.paths?.snapshotsDir,
+        lab?.paths?.exportsDir,
+        ...extraProviderPaths,
+    ].filter(Boolean).sort((left, right) => right.length - left.length);
+    for (const providerPath of providerPaths) {
+        next = next.split(providerPath).join("<provider-internal>");
+    }
+    return next;
+}
+
+function publicGuestExecResult(result, lab, ssh, extraProviderPaths = []) {
+    if (!result || typeof result !== "object") return result;
+    return {
+        ok: result.ok === true,
+        status: result.status ?? null,
+        stdout: redactProviderString(result.stdout || "", lab, ssh, extraProviderPaths),
+        stderr: redactProviderString(result.stderr || "", lab, ssh, extraProviderPaths),
+    };
+}
+
+function preflightGuestExec(lab, env, options = {}) {
+    const ssh = lab?.guest?.ssh;
+    if (!ssh) {
+        return { ok: false, error: "guest-exec-unavailable", reason: "guest-ssh-not-configured" };
+    }
+    const paths = sshCommandPaths(env || process.env, options);
+    if (!paths.ssh) return { ok: false, error: "guest-ssh-command-unavailable", missing: ["ssh"] };
+    return { ok: true, ssh, sshPath: paths.ssh };
 }
 
 function defaultProcessExists(pid) {
@@ -1525,6 +1581,33 @@ export function guestPull(args = {}, options = {}) {
     };
 }
 
+export function guestExec(args = {}, options = {}) {
+    const ctx = context(options);
+    const loaded = readLab(ctx, String(args.labId || ""));
+    if (!loaded.ok) return loaded;
+    const running = requireRunningLab(loaded.lab);
+    if (!running.ok) return running;
+    const command = validateGuestCommand(args.command);
+    if (!command.ok) return command;
+    const preflight = preflightGuestExec(loaded.lab, ctx.env, options);
+    if (!preflight.ok) return { ...preflight, ownerId: ctx.owner, labId: loaded.lab.id };
+    const timeoutMs = boundedTimeout(args.timeoutMs);
+    const runner = sshRunner(options);
+    const sshArgs = [...sshBaseArgs(preflight.ssh), sshDestination(preflight.ssh), command.command];
+    const result = runner(preflight.sshPath, sshArgs, {
+        cwd: loaded.lab.paths.labDir,
+        env: ctx.env,
+        timeoutMs,
+    });
+    return {
+        ok: result?.ok === true,
+        ownerId: ctx.owner,
+        labId: loaded.lab.id,
+        timeoutMs,
+        result: publicGuestExecResult(result, loaded.lab, preflight.ssh, [preflight.sshPath, result?.command]),
+    };
+}
+
 export function handleLabTool(name, args = {}, options = {}) {
     if (name === "lab_status") return { ...labProviderStatus(options), labs: listLabs(options).labs };
     if (name === "lab_list") return listLabs(options);
@@ -1546,5 +1629,6 @@ export function handleLabTool(name, args = {}, options = {}) {
     if (name === "lab_export_artifacts") return exportArtifacts(args, options);
     if (name === "lab_guest_push") return guestPush(args, options);
     if (name === "lab_guest_pull") return guestPull(args, options);
+    if (name === "lab_guest_exec") return guestExec(args, options);
     return { ok: false, error: "unknown-lab-tool", tool: name };
 }

@@ -289,9 +289,11 @@ Lab-runner container profile status:
   staged host data, record auditable file operations, support dry-run plans, and
   use a bounded provider transport runner. The container-QEMU provider can now
   store owner-scoped SSH guest metadata on `lab_create`, probe readiness through
-  that channel, and use `ssh`/`scp` for push/pull when configured; labs without
-  SSH metadata still return explicit unavailable/skipped diagnostics. Richer
-  guest-agent command execution remains provider-specific follow-up work.
+  that channel, use `ssh`/`scp` for push/pull when configured, and run bounded
+  `lab_guest_exec` commands through SSH with timeout/command validation and
+  redacted public results; labs without SSH metadata still return explicit
+  unavailable/skipped diagnostics. Richer persistent guest-agent UX remains
+  provider-specific follow-up work.
 - `npm run smoke:lab-mcp` runs a fake-provider lab-mcp smoke job for CI and
   local automation. It uses temporary lab state plus injected fake QEMU and guest
   transport runners to exercise provider status, image import, lab creation,
@@ -1620,12 +1622,12 @@ Required hardening before treating the design as production-ready:
   qemu-img overlay materialization are implemented. A bounded guest transport
   contract for push/pull is implemented with provider-injected runner hooks,
   safe unavailable diagnostics by default, and provider-owned SSH readiness plus
-  `ssh`/`scp` push/pull when lab metadata includes an explicit guest SSH
+  `ssh`/`scp` push/pull/exec when lab metadata includes an explicit guest SSH
   channel. A fake-provider lab-mcp smoke job is implemented for CI contract
   coverage without real VM prerequisites, and `ccc devices smoke --real-provider`
   provides explicit opt-in real provider readiness smoke coverage without
-  starting devices. Remaining work is richer in-guest agent command execution
-  and provider-specific UX hardening around guest readiness.
+  starting devices. Remaining work is richer persistent guest-agent UX
+  hardening around guest readiness and interactive sessions.
 - Owner identity hardening is implemented: host CLI and in-container MCP now
   share a canonical profile/worktree-aware owner basis, with tests covering
   profile separation, worktree separation, broker CLI routing, and MCP context

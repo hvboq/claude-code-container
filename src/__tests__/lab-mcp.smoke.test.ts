@@ -18,6 +18,7 @@ describe("lab-mcp provider smoke runner", () => {
             "readiness-probe",
             "guest-push",
             "guest-pull",
+            "guest-exec",
             "lab-stop",
             "snapshot-create",
             "lab-delete",

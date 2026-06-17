@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
     createLab,
     exportArtifacts,
+    guestExec,
     guestPull,
     guestPush,
     importImage,
@@ -1001,6 +1002,211 @@ describe("lab-mcp container-QEMU provider", () => {
             expect.objectContaining({ command: "/usr/bin/scp", args: expect.arrayContaining(["ccc@127.0.0.1:/artifacts/run/.", expect.stringContaining("ssh-pull/")]) }),
         ]));
         expect(JSON.stringify(pulled)).not.toContain(keyPath);
+    });
+
+    it("runs bounded guest commands over configured SSH without exposing provider internals", () => {
+        const root = tempRoot();
+        const env = {
+            CCC_DEVICE_LAB_OWNER_BASIS: "ccc-ssh-exec:/project/example",
+            CCC_LAB_RUNNER: "1",
+            CCC_LAB_RUNNER_STATUS: "ready",
+        };
+        const ownerRoot = join(root, "owners", ownerId(env));
+        mkdirSync(join(ownerRoot, "keys"), { recursive: true });
+        const keyPath = join(ownerRoot, "keys", "id_ed25519");
+        writeFileSync(keyPath, "private-key");
+        const calls: Array<{ command: string; args: string[]; timeoutMs?: number; cwd?: string }> = [];
+        let createdLabDir = "";
+        let createdArtifactsDir = "";
+        const sshCommandRunner = (command: string, args: string[], runOptions: { timeoutMs?: number; cwd?: string } = {}) => {
+            calls.push({ command, args, timeoutMs: runOptions.timeoutMs, cwd: runOptions.cwd });
+            return {
+                ok: true,
+                status: 0,
+                command,
+                args,
+                stdout: `hello ${keyPath} ${createdLabDir}`,
+                stderr: `spawnSync ${command} ETIMEDOUT ${createdArtifactsDir}`,
+            };
+        };
+
+        const created = createLab({
+            name: "SSH Exec VM",
+            guestSshHost: "127.0.0.1",
+            guestSshPort: 2222,
+            guestSshUser: "ccc",
+            guestSshKeyPath: keyPath,
+        }, { env, stateRoot: root });
+        expect(created.ok).toBe(true);
+        createdLabDir = created.lab.paths.labDir;
+        createdArtifactsDir = created.lab.paths.artifactsDir;
+        const started = startLab({ labId: "ssh-exec-vm" }, {
+            env,
+            stateRoot: root,
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: () => ({ ok: true, pid: 6262 }),
+        });
+        expect(started.ok).toBe(true);
+
+        const executed = guestExec({ labId: "ssh-exec-vm", command: "uname -a", timeoutMs: 999999 }, {
+            env,
+            stateRoot: root,
+            sshPath: "/usr/bin/ssh",
+            sshCommandRunner,
+        });
+
+        expect(executed).toEqual(expect.objectContaining({
+            ok: true,
+            timeoutMs: 600000,
+            result: {
+                ok: true,
+                status: 0,
+                stdout: "hello <provider-internal> <provider-internal>",
+                stderr: "spawnSync <provider-internal> ETIMEDOUT <provider-internal>",
+            },
+        }));
+        expect(executed).not.toHaveProperty("lab");
+        expect(calls).toEqual([expect.objectContaining({
+            command: "/usr/bin/ssh",
+            args: ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=5", "-p", "2222", "-i", keyPath, "ccc@127.0.0.1", "uname -a"],
+            timeoutMs: 600000,
+            cwd: createdLabDir,
+        })]);
+        expect(JSON.stringify(executed)).not.toContain(keyPath);
+        expect(JSON.stringify(executed)).not.toContain(createdLabDir);
+        expect(JSON.stringify(executed)).not.toContain("/usr/bin/ssh");
+        expect(JSON.stringify(executed)).not.toContain("uname -a");
+        expect(JSON.stringify(executed)).not.toContain("args");
+    });
+
+    it("rejects guest exec when lab state or SSH prerequisites are not available", () => {
+        const root = tempRoot();
+        const env = {
+            CCC_DEVICE_LAB_OWNER_BASIS: "ccc-ssh-exec-policy:/project/example",
+            CCC_LAB_RUNNER: "1",
+            CCC_LAB_RUNNER_STATUS: "ready",
+        };
+        const ownerRoot = join(root, "owners", ownerId(env));
+        mkdirSync(join(ownerRoot, "keys"), { recursive: true });
+        const keyPath = join(ownerRoot, "keys", "id_ed25519");
+        writeFileSync(keyPath, "private-key");
+        const calls: Array<{ command: string; args: string[] }> = [];
+
+        expect(createLab({ name: "No SSH VM" }, { env, stateRoot: root }).ok).toBe(true);
+        expect(guestExec({ labId: "no-ssh-vm", command: "id" }, { env, stateRoot: root })).toEqual({
+            ok: false,
+            error: "lab-not-running",
+            labId: "no-ssh-vm",
+        });
+        expect(startLab({ labId: "no-ssh-vm" }, {
+            env,
+            stateRoot: root,
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: () => ({ ok: true, pid: 6363 }),
+        }).ok).toBe(true);
+        expect(guestExec({ labId: "no-ssh-vm", command: "id" }, { env, stateRoot: root })).toEqual(expect.objectContaining({
+            ok: false,
+            error: "guest-exec-unavailable",
+            reason: "guest-ssh-not-configured",
+        }));
+
+        expect(createLab({
+            name: "SSH Missing Binary VM",
+            guestSshHost: "127.0.0.1",
+            guestSshUser: "ccc",
+            guestSshKeyPath: keyPath,
+        }, { env, stateRoot: root }).ok).toBe(true);
+        expect(startLab({ labId: "ssh-missing-binary-vm" }, {
+            env,
+            stateRoot: root,
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: () => ({ ok: true, pid: 6464 }),
+        }).ok).toBe(true);
+        expect(guestExec({ labId: "ssh-missing-binary-vm", command: "id" }, {
+            env,
+            stateRoot: root,
+            sshPath: null,
+            sshCommandRunner: (command: string, args: string[]) => {
+                calls.push({ command, args });
+                return { ok: true, status: 0 };
+            },
+        })).toEqual(expect.objectContaining({
+            ok: false,
+            error: "guest-ssh-command-unavailable",
+            missing: ["ssh"],
+        }));
+        expect(calls).toEqual([]);
+    });
+
+    it("validates guest exec commands and ignores tampered stored SSH metadata", () => {
+        const root = tempRoot();
+        const env = {
+            CCC_DEVICE_LAB_OWNER_BASIS: "ccc-ssh-exec-validation:/project/example",
+            CCC_LAB_RUNNER: "1",
+            CCC_LAB_RUNNER_STATUS: "ready",
+        };
+        const ownerRoot = join(root, "owners", ownerId(env));
+        mkdirSync(join(ownerRoot, "keys"), { recursive: true });
+        const keyPath = join(ownerRoot, "keys", "id_ed25519");
+        writeFileSync(keyPath, "private-key");
+        const otherEnv = { CCC_DEVICE_LAB_OWNER_BASIS: "ccc-ssh-exec-other:/project/example" };
+        const otherOwnerRoot = join(root, "owners", ownerId(otherEnv));
+        mkdirSync(join(otherOwnerRoot, "keys"), { recursive: true });
+        const otherKeyPath = join(otherOwnerRoot, "keys", "id_ed25519");
+        writeFileSync(otherKeyPath, "other-private-key");
+
+        const created = createLab({
+            name: "SSH Exec Validation VM",
+            guestSshHost: "127.0.0.1",
+            guestSshUser: "ccc",
+            guestSshKeyPath: keyPath,
+        }, { env, stateRoot: root });
+        expect(created.ok).toBe(true);
+        expect(startLab({ labId: "ssh-exec-validation-vm" }, {
+            env,
+            stateRoot: root,
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: () => ({ ok: true, pid: 6565 }),
+        }).ok).toBe(true);
+
+        expect(guestExec({ labId: "ssh-exec-validation-vm", command: "" }, { env, stateRoot: root })).toEqual({
+            ok: false,
+            error: "missing-guest-command",
+        });
+        expect(guestExec({ labId: "ssh-exec-validation-vm", command: "echo\u0007bad" }, { env, stateRoot: root })).toEqual({
+            ok: false,
+            error: "invalid-guest-command",
+        });
+        expect(guestExec({ labId: "ssh-exec-validation-vm", command: "x".repeat(4097) }, { env, stateRoot: root })).toEqual({
+            ok: false,
+            error: "invalid-guest-command",
+        });
+
+        const tamperedFile = join(created.lab.paths.labDir, "lab.json");
+        const rawTampered = JSON.parse(readFileSync(tamperedFile, "utf8"));
+        rawTampered.guest.ssh.keyPath = otherKeyPath;
+        writeFileSync(tamperedFile, JSON.stringify(rawTampered, null, 2));
+        const calls: Array<{ command: string; args: string[] }> = [];
+        const tampered = guestExec({ labId: "ssh-exec-validation-vm", command: "id" }, {
+            env,
+            stateRoot: root,
+            sshPath: "/usr/bin/ssh",
+            sshCommandRunner: (command: string, args: string[]) => {
+                calls.push({ command, args });
+                return { ok: true, status: 0, command, args };
+            },
+        });
+        expect(tampered).toEqual(expect.objectContaining({
+            ok: false,
+            error: "guest-exec-unavailable",
+            reason: "guest-ssh-not-configured",
+        }));
+        expect(calls).toEqual([]);
+        expect(JSON.stringify(tampered)).not.toContain(otherKeyPath);
     });
 
     it("validates bounded guest SSH metadata before creating labs", () => {
