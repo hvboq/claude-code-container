@@ -1,4 +1,4 @@
-import { lstatSync } from "fs";
+import { lstatSync, readFileSync } from "fs";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "path";
 
 export const DEFAULT_LOCAL_FILE_POLICY = {
@@ -6,6 +6,13 @@ export const DEFAULT_LOCAL_FILE_POLICY = {
 };
 
 const SECRET_FILE_RE = /^(?:\.env(?:\..*)?|\.npmrc|\.pypirc|\.netrc|id_rsa|id_dsa|id_ecdsa|id_ed25519|.*\.(?:pem|key|p12|pfx))$/i;
+const SECRET_CONTENT_PATTERNS = [
+    { label: "private-key-block", re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
+    { label: "aws-access-key-id", re: /\bAKIA[0-9A-Z]{16}\b/ },
+    { label: "github-token", re: /\bgh[pousr]_[A-Za-z0-9_]{36,}\b/ },
+    { label: "slack-token", re: /\bxox[baprs]-[A-Za-z0-9-]{20,}\b/ },
+    { label: "secret-assignment", re: /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|token|secret|password|private[_-]?key)\b\s*[:=]\s*["']?[A-Za-z0-9_./+=:@-]{12,}/i },
+];
 
 function fail(error, path, extra = {}) {
     return { ok: false, error, path, message: `${error}: ${path}`, ...extra };
@@ -20,6 +27,21 @@ function boundedPath(value, label) {
 function rejectSecretName(path, label) {
     const name = basename(path);
     if (SECRET_FILE_RE.test(name)) return fail(`${label}-secret-looking-file`, path);
+    return { ok: true };
+}
+
+function rejectSecretContent(path, label) {
+    let text;
+    try {
+        text = readFileSync(path, "utf8");
+    } catch (error) {
+        return fail(`${label}-content-scan-failed`, path, { detail: error.message });
+    }
+    for (const pattern of SECRET_CONTENT_PATTERNS) {
+        if (pattern.re.test(text)) {
+            return fail(`${label}-secret-content`, path, { pattern: pattern.label });
+        }
+    }
     return { ok: true };
 }
 
@@ -92,6 +114,10 @@ export function validateLocalInputPath(value, options = {}) {
     const maxFileBytes = Number(options.maxFileBytes ?? DEFAULT_LOCAL_FILE_POLICY.maxFileBytes);
     if (Number.isFinite(maxFileBytes) && stat.size > maxFileBytes) {
         return fail(`${label}-file-too-large`, parsed.path, { size: stat.size, maxFileBytes });
+    }
+    if (options.rejectSecretContent !== false) {
+        const content = rejectSecretContent(parsed.path, label);
+        if (!content.ok) return content;
     }
     return { ok: true, path: parsed.path, size: stat.size };
 }

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { homedir, tmpdir } from "os";
 import { dirname, join } from "path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -2088,6 +2088,26 @@ describe("lab-mcp container-QEMU provider", () => {
             destinationPath: secretDestination,
         }));
         expect(existsSync(secretDestination)).toBe(false);
+
+        const secretContentDestination = join(started.lab.paths.artifactsDir, "secret-content-pull");
+        const secretContent = guestPull({ labId: "guest-policy-vm", guestPath: "/artifacts/run", destinationPath: "secret-content-pull" }, {
+            env,
+            stateRoot: root,
+            guestTransportRunner: (transport: { destinationPath: string }) => {
+                writeFileSync(join(transport.destinationPath, "config.txt"), "API_KEY=guest-secret-value-12345");
+                return { ok: true };
+            },
+        });
+        expect(secretContent).toEqual(expect.objectContaining({
+            ok: false,
+            error: "copy-source-secret-content",
+            path: "config.txt",
+            pattern: "secret-assignment",
+            cleanedDestination: true,
+            destinationPath: secretContentDestination,
+        }));
+        expect(JSON.stringify(secretContent)).not.toContain("guest-secret-value-12345");
+        expect(existsSync(secretContentDestination)).toBe(false);
     });
 
     it("rejects workspace source paths outside allowed roots before copying", () => {
@@ -2137,6 +2157,91 @@ describe("lab-mcp container-QEMU provider", () => {
             allowedWorkspaceRoots: [workspace],
         });
         expect(link).toEqual(expect.objectContaining({ ok: false, error: "copy-source-symlink-rejected", path: "link.txt" }));
+    });
+
+    it("rejects secret content before workspace sync and guest push", () => {
+        const root = tempRoot();
+        const workspace = mkdtempSync(join(tmpdir(), "ccc-lab-secret-content-workspace-"));
+        roots.push(workspace);
+        const secretValue = "ghp_1234567890abcdefghijklmnopqrstuvwxyzABCD";
+        const env = {
+            CCC_DEVICE_LAB_OWNER_BASIS: "ccc-secret-content:/project/example",
+            CCC_LAB_RUNNER: "1",
+            CCC_LAB_RUNNER_STATUS: "ready",
+        };
+        createLab({ name: "Secret Content VM" }, { env, stateRoot: root });
+        writeFileSync(join(workspace, "config.txt"), `token=${secretValue}\n`);
+
+        const sync = syncWorkspace({ labId: "secret-content-vm", sourcePath: workspace }, {
+            env,
+            stateRoot: root,
+            allowedWorkspaceRoots: [workspace],
+        });
+        expect(sync).toEqual(expect.objectContaining({
+            ok: false,
+            error: "copy-source-secret-content",
+            path: "config.txt",
+            pattern: "github-token",
+        }));
+        expect(JSON.stringify(sync)).not.toContain(secretValue);
+
+        const started = startLab({ labId: "secret-content-vm" }, {
+            env,
+            stateRoot: root,
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: () => ({ ok: true, pid: 6262 }),
+        });
+        expect(started.ok).toBe(true);
+
+        const push = guestPush({ labId: "secret-content-vm", sourcePath: workspace, guestPath: "/workspace/app" }, {
+            env,
+            stateRoot: root,
+            allowedWorkspaceRoots: [workspace],
+            guestTransportRunner: () => ({ ok: true }),
+        });
+        expect(push).toEqual(expect.objectContaining({
+            ok: false,
+            error: "copy-source-secret-content",
+            path: "config.txt",
+            pattern: "github-token",
+        }));
+        expect(JSON.stringify(push)).not.toContain(secretValue);
+    });
+
+    it("returns a structured policy error when secret content scanning cannot read a workspace file", () => {
+        const root = tempRoot();
+        const workspace = mkdtempSync(join(tmpdir(), "ccc-lab-unreadable-workspace-"));
+        roots.push(workspace);
+        const env = { CCC_DEVICE_LAB_OWNER_BASIS: "ccc-unreadable-content:/project/example" };
+        const unreadable = join(workspace, "unreadable.txt");
+        createLab({ name: "Unreadable Content VM" }, { env, stateRoot: root });
+        writeFileSync(unreadable, "not-secret");
+        chmodSync(unreadable, 0o000);
+
+        try {
+            try {
+                readFileSync(unreadable, "utf8");
+                return;
+            } catch {
+                // Expected on non-root test runners; root can still read 000 files.
+            }
+
+            const result = syncWorkspace({ labId: "unreadable-content-vm", sourcePath: workspace }, {
+                env,
+                stateRoot: root,
+                allowedWorkspaceRoots: [workspace],
+            });
+
+            expect(result).toEqual(expect.objectContaining({
+                ok: false,
+                error: "copy-source-content-scan-failed",
+                path: "unreadable.txt",
+            }));
+            expect(JSON.stringify(result)).not.toContain("not-secret");
+        } finally {
+            chmodSync(unreadable, 0o600);
+        }
     });
 
     it("rejects oversized workspace files and excessive file counts before copying", () => {
@@ -2203,5 +2308,24 @@ describe("lab-mcp container-QEMU provider", () => {
             error: "artifact-destination-outside-allowed-roots",
             destinationPath: otherOwner,
         }));
+    });
+
+    it("rejects secret content before artifact export", () => {
+        const root = tempRoot();
+        const env = { CCC_DEVICE_LAB_OWNER_BASIS: "ccc-artifact-secret-content:/project/example" };
+        const created = createLab({ name: "Artifact Secret Content VM" }, { env, stateRoot: root });
+        const secretValue = "AKIA1234567890ABCDEF";
+        mkdirSync(created.lab.paths.artifactsDir, { recursive: true });
+        writeFileSync(join(created.lab.paths.artifactsDir, "result.txt"), `aws=${secretValue}\n`);
+
+        const exported = exportArtifacts({ labId: "artifact-secret-content-vm" }, { env, stateRoot: root });
+
+        expect(exported).toEqual(expect.objectContaining({
+            ok: false,
+            error: "copy-source-secret-content",
+            path: "result.txt",
+            pattern: "aws-access-key-id",
+        }));
+        expect(JSON.stringify(exported)).not.toContain(secretValue);
     });
 });

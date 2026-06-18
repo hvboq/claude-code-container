@@ -12,6 +12,13 @@ const DEFAULT_FILE_POLICY = {
     maxTotalBytes: 256 * 1024 * 1024,
 };
 const SECRET_FILE_RE = /^(?:\.env(?:\..*)?|\.npmrc|\.pypirc|\.netrc|id_rsa|id_dsa|id_ecdsa|id_ed25519|.*\.(?:pem|key|p12|pfx))$/i;
+const SECRET_CONTENT_PATTERNS = [
+    { label: "private-key-block", re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
+    { label: "aws-access-key-id", re: /\bAKIA[0-9A-Z]{16}\b/ },
+    { label: "github-token", re: /\bgh[pousr]_[A-Za-z0-9_]{36,}\b/ },
+    { label: "slack-token", re: /\bxox[baprs]-[A-Za-z0-9-]{20,}\b/ },
+    { label: "secret-assignment", re: /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|token|secret|password|private[_-]?key)\b\s*[:=]\s*["']?[A-Za-z0-9_./+=:@-]{12,}/i },
+];
 const SUPPORTED_IMAGE_FORMATS = new Set(["qcow2", "raw"]);
 const DEFAULT_GUEST_ROOTS = ["/workspace", "/artifacts", "/tmp/ccc-lab"];
 const DEFAULT_SSH_CONNECT_TIMEOUT_SEC = 5;
@@ -309,6 +316,26 @@ function emptyCopyPlan(sourceRoot, rootIsFile = false) {
     return { ok: true, sourceRoot, rootIsFile, files: [], totalBytes: 0 };
 }
 
+function secretContentMatch(absPath) {
+    let text;
+    try {
+        text = readFileSync(absPath, "utf8");
+    } catch (error) {
+        return { error: "copy-source-content-scan-failed", reason: error?.code || "read-failed" };
+    }
+    for (const pattern of SECRET_CONTENT_PATTERNS) {
+        if (pattern.re.test(text)) return { pattern: pattern.label };
+    }
+    return {};
+}
+
+function rejectSecretContent(absPath, relPath) {
+    const scan = secretContentMatch(absPath);
+    if (scan.error) return { ok: false, error: scan.error, path: relPath, reason: scan.reason };
+    if (scan.pattern) return { ok: false, error: "copy-source-secret-content", path: relPath, pattern: scan.pattern };
+    return { ok: true };
+}
+
 function collectCopyPlan(sourceRoot, policy) {
     const root = resolve(sourceRoot);
     if (!existsSync(root)) return { ok: false, error: "copy-source-not-found", sourcePath: root };
@@ -330,6 +357,8 @@ function collectCopyPlan(sourceRoot, policy) {
         }
         if (!stat.isFile()) return { ok: false, error: "copy-source-unsupported-file-type", path: relPath || name };
         if (stat.size > policy.maxFileBytes) return { ok: false, error: "copy-source-file-too-large", path: relPath || name, size: stat.size, maxFileBytes: policy.maxFileBytes };
+        const content = rejectSecretContent(absPath, relPath || name);
+        if (!content.ok) return content;
         plan.files.push({ absPath, relPath: relPath || name, size: stat.size });
         plan.totalBytes += stat.size;
         if (plan.files.length > policy.maxFiles) return { ok: false, error: "copy-source-too-many-files", maxFiles: policy.maxFiles };
@@ -343,6 +372,8 @@ function collectCopyPlan(sourceRoot, policy) {
         const name = basename(root);
         if (SECRET_FILE_RE.test(name)) return { ok: false, error: "copy-source-secret-looking-file", path: name };
         if (rootStat.size > policy.maxFileBytes) return { ok: false, error: "copy-source-file-too-large", path: name, size: rootStat.size, maxFileBytes: policy.maxFileBytes };
+        const content = rejectSecretContent(root, name);
+        if (!content.ok) return content;
         filePlan.files.push({ absPath: root, relPath: name, size: rootStat.size });
         filePlan.totalBytes = rootStat.size;
         return filePlan;

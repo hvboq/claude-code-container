@@ -1652,9 +1652,12 @@ Required hardening before treating the design as production-ready:
   invalid/control-character paths, symlink ancestors, symlink final paths,
   secret-looking upload/output filenames, oversized upload sources, and unsafe
   SSH key references are rejected before provider commands or local copies run.
-  Remaining policy work is richer secret content scanning/redaction and real
-  provider-specific in-guest transfer implementations behind the bounded lab
-  transport contract.
+  `lab-mcp` copy planning and `device-lab-mcp` local upload/input validation
+  now also scan file content for common secret material such as private key
+  blocks, cloud access keys, GitHub/Slack tokens, and generic secret
+  assignments. Rejections expose only the path and bounded pattern label, never
+  the matched secret value. Remaining policy work is real provider-specific
+  in-guest transfer implementations behind the bounded lab transport contract.
 - Physical Android/iOS lease TTL, heartbeat, and recovery semantics are
   implemented for broker and direct-provider lease stores. Leases include
   expiry metadata, current-owner heartbeat refresh, owner-scoped expired lease

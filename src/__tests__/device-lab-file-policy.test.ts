@@ -50,6 +50,22 @@ describe("device-lab local file policy", () => {
         }));
     });
 
+    it("rejects secret content in upload sources without leaking matched values", () => {
+        const root = tempRoot();
+        const source = join(root, "config.txt");
+        writeFileSync(source, "TOKEN=super-secret-token-value-12345\n");
+
+        const result = validateLocalInputPath(source);
+
+        expect(result).toEqual(expect.objectContaining({
+            ok: false,
+            error: "local-input-path-secret-content",
+            path: source,
+            pattern: "secret-assignment",
+        }));
+        expect(JSON.stringify(result)).not.toContain("super-secret-token-value-12345");
+    });
+
     it("rejects symlink inputs, symlink output ancestors, and symlink references", () => {
         const root = tempRoot();
         const outside = tempRoot();
