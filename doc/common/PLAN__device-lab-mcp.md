@@ -295,9 +295,12 @@ Lab-runner container profile status:
   `lab_guest_exec` commands through SSH with timeout/command validation and
   redacted public results; labs without SSH metadata still return explicit
   unavailable/skipped diagnostics. `lab_open_session` also supports bounded
-  `guest-ssh` session metadata that advertises `lab_guest_exec` and guest
-  transfer tools without exposing raw interactive shell authority. Richer
-  persistent in-guest daemon UX remains provider-specific follow-up work.
+  `guest-ssh` and `guest-agent` session metadata that advertises `lab_guest_exec`,
+  `lab_guest_agent_status`, and guest transfer tools without exposing raw
+  interactive shell authority. `lab_guest_agent_status` records sanitized
+  persistent health state for explicitly configured guest agents. Automatic
+  in-guest daemon installation and provisioning remain provider-specific
+  follow-up work.
 - `npm run smoke:lab-mcp` runs a fake-provider lab-mcp smoke job for CI and
   local automation. It uses temporary lab state plus injected fake QEMU and guest
   transport runners to exercise provider status, image import, lab creation,
@@ -1630,9 +1633,12 @@ Required hardening before treating the design as production-ready:
   channel. A fake-provider lab-mcp smoke job is implemented for CI contract
   coverage without real VM prerequisites, and `ccc devices smoke --real-provider`
   provides explicit opt-in real provider readiness smoke coverage without
-  starting devices. `lab_open_session` now records bounded `guest-ssh` session
-  metadata for labs with configured SSH, so remaining work is richer persistent
-  in-guest daemon UX hardening around readiness and interactive sessions.
+  starting devices. `lab_open_session` now records bounded `guest-ssh` and
+  `guest-agent` session metadata for labs with configured SSH and an explicit
+  guest-agent health command, and `lab_guest_agent_status` persists sanitized
+  agent health state. Remaining in-guest daemon work is automatic
+  installation/provisioning inside provider images, not raw interactive shell
+  exposure.
 - Owner identity hardening is implemented: host CLI and in-container MCP now
   share a canonical profile/worktree-aware owner basis, with tests covering
   profile separation, worktree separation, broker CLI routing, and MCP context

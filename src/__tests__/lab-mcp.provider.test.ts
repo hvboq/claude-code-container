@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
     createLab,
     exportArtifacts,
+    guestAgentStatus,
     guestExec,
     guestPull,
     guestPush,
@@ -690,11 +691,12 @@ describe("lab-mcp container-QEMU provider", () => {
                 runtimeState: "stopped",
                 readiness: "stopped",
                 attachable: false,
-                sessionHints: {
+                sessionHints: expect.objectContaining({
                     monitor: "start-lab-before-opening-monitor-session",
                     metadata: "available",
                     guestSsh: "start-lab-before-opening-guest-session",
-                },
+                    guestAgent: "start-lab-before-opening-agent-session",
+                }),
             })],
         }));
         expect(listLabs({ env, stateRoot: root }).labs[0].runtimeState).toBe("stopped");
@@ -969,6 +971,212 @@ describe("lab-mcp container-QEMU provider", () => {
         expect(JSON.stringify(missingTool)).not.toContain(keyPath);
         expect(JSON.stringify(missingTool)).not.toContain("/usr/bin/ssh");
         expect(JSON.stringify(tamperedSession)).not.toContain(otherKeyPath);
+    });
+
+    it("records bounded guest-agent status, readiness, and sessions without raw shell authority", () => {
+        const root = tempRoot();
+        const env = {
+            CCC_DEVICE_LAB_OWNER_BASIS: "ccc-guest-agent:/project/example",
+            CCC_LAB_RUNNER: "1",
+            CCC_LAB_RUNNER_STATUS: "ready",
+        };
+        const ownerRoot = join(root, "owners", ownerId(env));
+        mkdirSync(join(ownerRoot, "keys"), { recursive: true });
+        const keyPath = join(ownerRoot, "keys", "id_ed25519");
+        writeFileSync(keyPath, "private-key");
+        const healthCommand = "systemctl is-active ccc-agent";
+        const created = createLab({
+            name: "Guest Agent VM",
+            guestSshHost: "127.0.0.1",
+            guestSshPort: 2200,
+            guestSshUser: "ccc",
+            guestSshKeyPath: keyPath,
+            guestAgentName: "ccc-agent",
+            guestAgentHealthCommand: healthCommand,
+        }, { env, stateRoot: root });
+        expect(created).toEqual(expect.objectContaining({
+            ok: true,
+            lab: expect.objectContaining({
+                guest: expect.objectContaining({
+                    agent: expect.objectContaining({
+                        name: "ccc-agent",
+                        protocol: "bounded-ssh-health-command",
+                        healthCommandConfigured: true,
+                    }),
+                }),
+            }),
+        }));
+        expect(JSON.stringify(created)).not.toContain(healthCommand);
+        expect(startLab({ labId: "guest-agent-vm" }, {
+            env,
+            stateRoot: root,
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: () => ({ ok: true, pid: 7979 }),
+        }).ok).toBe(true);
+
+        const calls: Array<{ command: string; args: string[] }> = [];
+        const options = {
+            env,
+            stateRoot: root,
+            sshPath: "/usr/bin/ssh",
+            processExists: () => true,
+            sshCommandRunner: (command: string, args: string[]) => {
+                calls.push({ command, args });
+                return { ok: true, status: 0, stdout: `ready ${keyPath} ${healthCommand}`, stderr: created.lab.paths.labDir };
+            },
+        };
+
+        const status = guestAgentStatus({ labId: "guest-agent-vm", timeoutMs: 5000 }, options);
+        expect(status).toEqual(expect.objectContaining({
+            ok: true,
+            status: expect.objectContaining({
+                state: "ready",
+                ok: true,
+                checks: expect.arrayContaining([
+                    expect.objectContaining({ name: "guest-agent-readiness", status: "pass", agent: "ccc-agent" }),
+                ]),
+            }),
+            lab: expect.objectContaining({
+                guest: expect.objectContaining({
+                    agent: expect.objectContaining({
+                        lastStatus: expect.objectContaining({ state: "ready" }),
+                    }),
+                }),
+            }),
+        }));
+        expect(calls[0]).toEqual(expect.objectContaining({
+            command: "/usr/bin/ssh",
+            args: expect.arrayContaining([healthCommand]),
+        }));
+        expect(JSON.stringify(status)).not.toContain(keyPath);
+        expect(JSON.stringify(status)).not.toContain(healthCommand);
+
+        const readiness = probeReadiness({ labId: "guest-agent-vm" }, options);
+        expect(readiness).toEqual(expect.objectContaining({
+            ok: true,
+            readiness: expect.objectContaining({
+                state: "ready",
+                checks: expect.arrayContaining([
+                    expect.objectContaining({ name: "guest-ssh-readiness", status: "pass" }),
+                    expect.objectContaining({ name: "guest-agent-readiness", status: "pass", agent: "ccc-agent" }),
+                ]),
+            }),
+        }));
+
+        const session = openSession({ labId: "guest-agent-vm", sessionId: "agent-session", sessionType: "guest-agent" }, options);
+        expect(session).toEqual(expect.objectContaining({
+            ok: true,
+            target: expect.objectContaining({
+                sessionHints: expect.objectContaining({ guestAgent: "bounded-guest-agent-session-available" }),
+            }),
+            session: expect.objectContaining({
+                id: "agent-session",
+                sessionType: "guest-agent",
+                state: "open",
+                authority: "lab-mcp-bounded-guest-agent",
+                attach: expect.objectContaining({
+                    kind: "bounded-guest-agent",
+                    available: true,
+                    rawShellAvailable: false,
+                    rawSocketAvailable: false,
+                    statusTool: "lab_guest_agent_status",
+                    commandTool: "lab_guest_exec",
+                    transferTools: ["lab_guest_push", "lab_guest_pull"],
+                    capabilities: ["lab_guest_agent_status", "lab_guest_exec", "lab_guest_push", "lab_guest_pull"],
+                    agent: expect.objectContaining({
+                        name: "ccc-agent",
+                        protocol: "bounded-ssh-health-command",
+                        healthCommandConfigured: true,
+                        lastStatus: expect.objectContaining({ state: "ready" }),
+                    }),
+                }),
+            }),
+        }));
+        expect(JSON.stringify(session)).not.toContain(keyPath);
+        expect(JSON.stringify(session)).not.toContain(created.lab.paths.labDir);
+        expect(JSON.stringify(session)).not.toContain(healthCommand);
+        expect(JSON.stringify(session)).not.toContain("/usr/bin/ssh");
+        expect(JSON.stringify(session)).not.toContain("args");
+    });
+
+    it("sanitizes tampered persisted guest-agent status before public responses", () => {
+        const root = tempRoot();
+        const env = {
+            CCC_DEVICE_LAB_OWNER_BASIS: "ccc-guest-agent-tamper:/project/example",
+            CCC_LAB_RUNNER: "1",
+            CCC_LAB_RUNNER_STATUS: "ready",
+        };
+        const ownerRoot = join(root, "owners", ownerId(env));
+        mkdirSync(join(ownerRoot, "keys"), { recursive: true });
+        const keyPath = join(ownerRoot, "keys", "id_ed25519");
+        writeFileSync(keyPath, "private-key");
+        const healthCommand = "systemctl is-active ccc-agent";
+        const created = createLab({
+            name: "Guest Agent Tamper VM",
+            guestSshHost: "127.0.0.1",
+            guestSshUser: "ccc",
+            guestSshKeyPath: keyPath,
+            guestAgentName: "ccc-agent",
+            guestAgentHealthCommand: healthCommand,
+        }, { env, stateRoot: root });
+        expect(created.ok).toBe(true);
+        expect(startLab({ labId: "guest-agent-tamper-vm" }, {
+            env,
+            stateRoot: root,
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: () => ({ ok: true, pid: 7978 }),
+        }).ok).toBe(true);
+
+        const labFile = join(created.lab.paths.labDir, "lab.json");
+        const raw = JSON.parse(readFileSync(labFile, "utf8"));
+        raw.guest.agent.lastStatus = {
+            id: "tampered",
+            state: "ready",
+            ok: true,
+            diagnostics: {
+                args: ["ssh", keyPath, healthCommand],
+                stdout: `ready ${keyPath} ${healthCommand} ${created.lab.paths.labDir}`,
+                stderr: `/tmp/noise ${created.lab.paths.artifactsDir}`,
+            },
+        };
+        raw.guest.agent.statusHistory = [
+            {
+                id: "tampered-history",
+                state: "ready",
+                diagnostics: { stdout: `${keyPath} ${healthCommand} ${created.lab.paths.workspaceDir}` },
+            },
+        ];
+        writeFileSync(labFile, JSON.stringify(raw, null, 2));
+
+        const listed = listLabs({ env, stateRoot: root });
+        const session = openSession({ labId: "guest-agent-tamper-vm", sessionType: "guest-agent" }, {
+            env,
+            stateRoot: root,
+            sshPath: "/usr/bin/ssh",
+            processExists: () => true,
+        });
+
+        const listedStatusJson = JSON.stringify(listed.labs[0].guest.agent.lastStatus);
+        expect(listedStatusJson).not.toContain(keyPath);
+        expect(listedStatusJson).not.toContain(healthCommand);
+        expect(listedStatusJson).not.toContain(created.lab.paths.labDir);
+        expect(listedStatusJson).not.toContain(created.lab.paths.artifactsDir);
+        expect(listedStatusJson).not.toContain(created.lab.paths.workspaceDir);
+        expect(listedStatusJson).not.toContain("args");
+
+        const sessionJson = JSON.stringify(session);
+        expect(sessionJson).not.toContain(keyPath);
+        expect(sessionJson).not.toContain(healthCommand);
+        expect(sessionJson).not.toContain(created.lab.paths.labDir);
+        expect(sessionJson).not.toContain(created.lab.paths.artifactsDir);
+        expect(sessionJson).not.toContain(created.lab.paths.workspaceDir);
+        expect(sessionJson).not.toContain("args");
+        expect(session.session.attach.agent.lastStatus).toEqual(expect.objectContaining({
+            id: "tampered",
+            state: "ready",
+        }));
     });
 
     it("probes readiness with safe process metadata and reflects latest target state", () => {

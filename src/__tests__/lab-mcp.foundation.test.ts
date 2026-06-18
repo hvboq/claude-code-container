@@ -61,6 +61,7 @@ describe("lab-mcp foundation", () => {
             "lab_guest_push",
             "lab_guest_pull",
             "lab_guest_exec",
+            "lab_guest_agent_status",
         ]));
         const createTool = result.tools.find((tool) => tool.name === "lab_create");
         expect(createTool?.inputSchema).toEqual(expect.objectContaining({
@@ -70,6 +71,8 @@ describe("lab-mcp foundation", () => {
                 guestSshUser: expect.objectContaining({ maxLength: 64 }),
                 guestSshKeyPath: expect.objectContaining({ maxLength: 4096 }),
                 guestReadinessCommand: expect.objectContaining({ maxLength: 512 }),
+                guestAgentName: expect.objectContaining({ maxLength: 64 }),
+                guestAgentHealthCommand: expect.objectContaining({ maxLength: 512 }),
             }),
         }));
         const guestExecTool = result.tools.find((tool) => tool.name === "lab_guest_exec");
@@ -83,7 +86,14 @@ describe("lab-mcp foundation", () => {
         const openSessionTool = result.tools.find((tool) => tool.name === "lab_open_session");
         expect(openSessionTool?.inputSchema).toEqual(expect.objectContaining({
             properties: expect.objectContaining({
-                sessionType: expect.objectContaining({ enum: ["monitor", "metadata", "guest-ssh"] }),
+                sessionType: expect.objectContaining({ enum: ["monitor", "metadata", "guest-ssh", "guest-agent"] }),
+            }),
+        }));
+        const guestAgentStatusTool = result.tools.find((tool) => tool.name === "lab_guest_agent_status");
+        expect(guestAgentStatusTool?.inputSchema).toEqual(expect.objectContaining({
+            required: ["labId"],
+            properties: expect.objectContaining({
+                timeoutMs: expect.objectContaining({ minimum: 1, maximum: 600000 }),
             }),
         }));
     });

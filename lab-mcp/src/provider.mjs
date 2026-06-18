@@ -25,6 +25,7 @@ const DEFAULT_SSH_CONNECT_TIMEOUT_SEC = 5;
 const DEFAULT_GUEST_EXEC_TIMEOUT_MS = 30000;
 const MAX_GUEST_EXEC_TIMEOUT_MS = 600000;
 const MAX_GUEST_EXEC_COMMAND_LENGTH = 4096;
+const MAX_GUEST_AGENT_HEALTH_COMMAND_LENGTH = 512;
 
 function nowIso(options = {}) {
     return options.now || new Date().toISOString();
@@ -111,8 +112,8 @@ function readLab(ctx, labId) {
     const file = metadataPath(ctx, labId);
     if (!existsSync(file)) return { ok: false, error: "lab-not-found", labId };
     const lab = readJson(file);
-    const guest = normalizeStoredGuest(ctx, lab.guest);
     const paths = ownerLabPaths(ctx, labId);
+    const guest = normalizeStoredGuest(ctx, lab.guest, paths);
     const diskImage = join(paths.labDir, "disks", "root.qcow2");
     const disk = lab.image?.disk ? { ...lab.image.disk, path: diskImage } : lab.image?.disk;
     return {
@@ -272,11 +273,96 @@ function validateGuestSsh(ctx, args = {}) {
     };
 }
 
-function normalizeStoredGuest(ctx, guest) {
-    if (!guest || typeof guest !== "object" || !guest.ssh) return guest;
-    const ssh = validateGuestSsh(ctx, { guestSsh: guest.ssh });
-    if (ssh.ok) return { ...guest, ssh: ssh.ssh };
-    return { ...guest, ssh: null, sshInvalid: { error: ssh.error } };
+function guestAgentInput(args = {}) {
+    const nested = args.guestAgent && typeof args.guestAgent === "object" ? args.guestAgent : {};
+    return {
+        name: args.guestAgentName ?? nested.name,
+        healthCommand: args.guestAgentHealthCommand ?? nested.healthCommand,
+    };
+}
+
+function validateGuestAgent(args = {}) {
+    const input = guestAgentInput(args);
+    const values = Object.values(input).filter((value) => value !== undefined && value !== null && value !== "");
+    if (values.length === 0) return { ok: true, agent: null };
+    const name = input.name === undefined || input.name === null || input.name === "" ? "ccc-guest-agent" : String(input.name);
+    if (!/^[A-Za-z0-9._-]{1,64}$/.test(name)) return { ok: false, error: "invalid-guest-agent-name" };
+    if (input.healthCommand === undefined || input.healthCommand === null || input.healthCommand === "") {
+        return { ok: false, error: "guest-agent-requires-health-command" };
+    }
+    const healthCommand = String(input.healthCommand);
+    if (healthCommand.length > MAX_GUEST_AGENT_HEALTH_COMMAND_LENGTH || /[\u0000-\u001f]/.test(healthCommand)) {
+        return { ok: false, error: "invalid-guest-agent-health-command" };
+    }
+    return {
+        ok: true,
+        agent: {
+            name,
+            protocol: "bounded-ssh-health-command",
+            healthCommand,
+        },
+    };
+}
+
+function redactSensitiveStrings(value, sensitiveStrings = []) {
+    const sensitive = sensitiveStrings.filter((entry) => typeof entry === "string" && entry.length > 0)
+        .sort((left, right) => right.length - left.length);
+    if (Array.isArray(value)) return value.map((entry) => redactSensitiveStrings(entry, sensitive));
+    if (value && typeof value === "object") {
+        return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, redactSensitiveStrings(entry, sensitive)]));
+    }
+    if (typeof value !== "string") return value;
+    let next = value;
+    for (const entry of sensitive) {
+        next = next.split(entry).join("<provider-internal>");
+    }
+    return next;
+}
+
+function sanitizeGuestAgentStatus(status, lab, ssh, agent) {
+    if (!status || typeof status !== "object") return null;
+    return redactSensitiveStrings(publicReadinessProbeResult(status), [
+        ssh?.keyPath,
+        lab?.paths?.labDir,
+        lab?.paths?.workspaceDir,
+        lab?.paths?.artifactsDir,
+        lab?.paths?.snapshotsDir,
+        lab?.paths?.exportsDir,
+        agent?.healthCommand,
+    ]);
+}
+
+function normalizeStoredGuest(ctx, guest, paths = null) {
+    if (!guest || typeof guest !== "object") return guest;
+    const next = { ...guest };
+    if (guest.ssh) {
+        const ssh = validateGuestSsh(ctx, { guestSsh: guest.ssh });
+        if (ssh.ok) next.ssh = ssh.ssh;
+        else {
+            next.ssh = null;
+            next.sshInvalid = { error: ssh.error };
+        }
+    }
+    if (guest.agent) {
+        const agent = validateGuestAgent({ guestAgent: guest.agent });
+        if (agent.ok) {
+            const labForRedaction = paths ? { paths } : null;
+            const lastStatus = sanitizeGuestAgentStatus(guest.agent.lastStatus, labForRedaction, next.ssh, agent.agent);
+            const statusHistory = Array.isArray(guest.agent.statusHistory)
+                ? guest.agent.statusHistory.map((entry) => sanitizeGuestAgentStatus(entry, labForRedaction, next.ssh, agent.agent)).filter(Boolean).slice(-50)
+                : [];
+            next.agent = {
+                ...agent.agent,
+                lastStatus,
+                statusHistory,
+            };
+        }
+        else {
+            next.agent = null;
+            next.agentInvalid = { error: agent.error };
+        }
+    }
+    return next;
 }
 
 function validateImageSource(ctx, sourcePath, formatArgs = {}, label = "source-image") {
@@ -508,6 +594,38 @@ function runSshReadinessProbe(lab, options = {}) {
         ready: result?.ok === true,
         checks: [{ name: "guest-ssh-readiness", status: result?.ok === true ? "pass" : "fail", exitStatus: result?.status ?? null }],
         diagnostics: { kind: "ssh-guest-readiness", available: true, result: publicExecution(result) },
+    };
+}
+
+function runSshGuestAgentProbe(lab, options = {}) {
+    const ssh = lab.guest?.ssh;
+    const agent = lab.guest?.agent;
+    if (!agent) return null;
+    if (!ssh) {
+        return {
+            ok: false,
+            ready: false,
+            checks: [{ name: "guest-agent-readiness", status: "fail", reason: "guest-ssh-not-configured" }],
+            diagnostics: { kind: "guest-agent-readiness", available: false, agent: agent.name },
+        };
+    }
+    const paths = sshCommandPaths(options.env || process.env, options);
+    if (!paths.ssh) {
+        return {
+            ok: false,
+            ready: false,
+            checks: [{ name: "guest-agent-readiness", status: "fail", reason: "ssh-command-missing" }],
+            diagnostics: { kind: "guest-agent-readiness", available: false, agent: agent.name },
+        };
+    }
+    const runner = sshRunner(options);
+    const args = [...sshBaseArgs(ssh), sshDestination(ssh), agent.healthCommand];
+    const result = runner(paths.ssh, args, { cwd: lab.paths.labDir, env: options.env || process.env, timeoutMs: boundedTimeout(options.guestAgentTimeoutMs || options.sshTimeoutMs || 10000, 10000) });
+    return {
+        ok: result?.ok === true,
+        ready: result?.ok === true,
+        checks: [{ name: "guest-agent-readiness", status: result?.ok === true ? "pass" : "fail", agent: agent.name, exitStatus: result?.status ?? null }],
+        diagnostics: { kind: "guest-agent-readiness", available: true, agent: agent.name, result: publicGuestExecResult(result, lab, ssh, [paths.ssh, agent.healthCommand]) },
     };
 }
 
@@ -787,6 +905,9 @@ export function createLab(args = {}, options = {}) {
     if (!source.ok) return source;
     const guestSsh = validateGuestSsh(ctx, args);
     if (!guestSsh.ok) return guestSsh;
+    const guestAgent = validateGuestAgent(args);
+    if (!guestAgent.ok) return guestAgent;
+    if (guestAgent.agent && !guestSsh.ssh) return { ok: false, error: "guest-agent-requires-guest-ssh" };
     mkdirSync(join(labDir, "disks"), { recursive: true });
     mkdirSync(join(labDir, "snapshots"), { recursive: true });
     mkdirSync(join(labDir, "artifacts"), { recursive: true });
@@ -819,6 +940,7 @@ export function createLab(args = {}, options = {}) {
         runtime: null,
         guest: {
             ssh: guestSsh.ssh,
+            agent: guestAgent.agent,
         },
         snapshots: [],
         fileOperations: [],
@@ -899,6 +1021,7 @@ function targetForLab(lab) {
     const latestReadiness = running ? lab.readiness?.latest || null : null;
     const readiness = running ? safeReadinessState(latestReadiness?.state, "process-running") : "stopped";
     const hasGuestSsh = Boolean(lab.guest?.ssh);
+    const hasGuestAgent = Boolean(lab.guest?.agent);
     return {
         id: `${lab.id}:vm`,
         labId: lab.id,
@@ -922,6 +1045,9 @@ function targetForLab(lab) {
             guestSsh: running
                 ? hasGuestSsh ? "bounded-guest-ssh-session-available" : "configure-guest-ssh-before-opening-guest-session"
                 : "start-lab-before-opening-guest-session",
+            guestAgent: running
+                ? hasGuestAgent ? "bounded-guest-agent-session-available" : "configure-guest-agent-before-opening-agent-session"
+                : "start-lab-before-opening-agent-session",
         },
     };
 }
@@ -936,7 +1062,7 @@ function publicRuntime(runtime) {
 }
 
 function publicGuest(guest) {
-    if (!guest || typeof guest !== "object" || !guest.ssh) return undefined;
+    if (!guest || typeof guest !== "object" || (!guest.ssh && !guest.agent)) return undefined;
     const ssh = guest.ssh && typeof guest.ssh === "object"
         ? {
             host: guest.ssh.host,
@@ -946,7 +1072,20 @@ function publicGuest(guest) {
             readinessCommandConfigured: Boolean(guest.ssh.readinessCommand),
         }
         : null;
-    return { ...guest, ssh };
+    const agent = guest.agent && typeof guest.agent === "object"
+        ? {
+            name: guest.agent.name,
+            protocol: guest.agent.protocol,
+            healthCommandConfigured: Boolean(guest.agent.healthCommand),
+            lastStatus: guest.agent.lastStatus || null,
+        }
+        : null;
+    const result = { ...guest };
+    if (ssh) result.ssh = ssh;
+    else delete result.ssh;
+    if (agent) result.agent = agent;
+    else delete result.agent;
+    return result;
 }
 
 function publicLab(lab) {
@@ -1032,6 +1171,48 @@ function guestSshSessionAttach(lab, target, ctx, options = {}) {
     };
 }
 
+function guestAgentSessionAttach(lab, target, ctx, options = {}) {
+    const base = {
+        kind: "bounded-guest-agent",
+        available: false,
+        requestedTargetReady: target.attachable,
+        rawShellAvailable: false,
+        rawSocketAvailable: false,
+        capabilities: [],
+        statusTool: "lab_guest_agent_status",
+        commandTool: "lab_guest_exec",
+        transferTools: ["lab_guest_push", "lab_guest_pull"],
+    };
+    if (!target.attachable) {
+        return { ...base, reason: "lab-not-running" };
+    }
+    const agent = lab.guest?.agent;
+    if (!agent) {
+        return { ...base, reason: "guest-agent-not-configured" };
+    }
+    const ssh = lab.guest?.ssh;
+    if (!ssh) {
+        return { ...base, reason: "guest-ssh-not-configured" };
+    }
+    const paths = sshCommandPaths(ctx.env, options);
+    if (!paths.ssh) {
+        return { ...base, reason: "guest-ssh-command-unavailable", missing: ["ssh"] };
+    }
+    return {
+        ...base,
+        available: true,
+        transport: "bounded-ssh-health-command",
+        agent: {
+            name: agent.name,
+            protocol: agent.protocol,
+            healthCommandConfigured: Boolean(agent.healthCommand),
+            lastStatus: agent.lastStatus || null,
+        },
+        capabilities: ["lab_guest_agent_status", "lab_guest_exec", "lab_guest_push", "lab_guest_pull"],
+        note: "Use bounded lab_guest_agent_status and lab guest tools; raw daemon sockets and interactive shells are not exposed.",
+    };
+}
+
 function sessionAttachFor(sessionType, lab, target, ctx, options = {}) {
     if (sessionType === "monitor") {
         return {
@@ -1042,6 +1223,7 @@ function sessionAttachFor(sessionType, lab, target, ctx, options = {}) {
         };
     }
     if (sessionType === "guest-ssh") return guestSshSessionAttach(lab, target, ctx, options);
+    if (sessionType === "guest-agent") return guestAgentSessionAttach(lab, target, ctx, options);
     return {
         kind: "metadata",
         available: true,
@@ -1050,7 +1232,7 @@ function sessionAttachFor(sessionType, lab, target, ctx, options = {}) {
 }
 
 function sessionStateFor(sessionType, target, attach) {
-    if (sessionType === "guest-ssh") return target.attachable && attach.available === true ? "open" : "unavailable";
+    if (sessionType === "guest-ssh" || sessionType === "guest-agent") return target.attachable && attach.available === true ? "open" : "unavailable";
     return target.attachable ? "open" : "unavailable";
 }
 
@@ -1081,6 +1263,25 @@ function readinessStateFromProbe(probeResult) {
     if (probeResult.ok === false) return "failed";
     if (probeResult.ready === true) return "ready";
     return "process-running";
+}
+
+function combineReadinessProbes(probes) {
+    const active = probes.filter(Boolean);
+    if (active.length === 0) return null;
+    const checks = active.flatMap((probe) => Array.isArray(probe.checks) ? probe.checks : []);
+    const diagnostics = active.map((probe) => probe.diagnostics).filter(Boolean);
+    const failed = active.some((probe) => probe.ok === false || probe.ready === false || readinessStateFromProbe(probe) === "failed");
+    const ready = !failed && active.every((probe) => probe.ready === true || readinessStateFromProbe(probe) === "ready");
+    return {
+        ok: !failed,
+        ready,
+        state: failed ? "failed" : ready ? "ready" : "process-running",
+        checks,
+        diagnostics: {
+            kind: "combined-guest-readiness",
+            probes: diagnostics,
+        },
+    };
 }
 
 function publicReadinessProbeResult(result) {
@@ -1148,9 +1349,11 @@ function buildReadinessResult(lab, target, options = {}) {
     }
     const probeRunner = options.readinessProbeRunner;
     const sshProbe = typeof probeRunner === "function" ? null : runSshReadinessProbe(lab, options);
+    const agentProbe = typeof probeRunner === "function" ? null : runSshGuestAgentProbe(lab, options);
+    const combinedProbe = combineReadinessProbes([sshProbe, agentProbe]);
     const rawProbe = typeof probeRunner === "function"
         ? publicReadinessProbeResult(probeRunner(lab, { target, checkedAt: timestamp }))
-        : sshProbe ? publicReadinessProbeResult(sshProbe) : null;
+        : combinedProbe ? publicReadinessProbeResult(combinedProbe) : null;
     const state = rawProbe ? readinessStateFromProbe(rawProbe) : "process-running";
     const probeChecks = Array.isArray(rawProbe?.checks) ? rawProbe.checks : [];
     return {
@@ -1311,7 +1514,7 @@ export function openSession(args = {}, options = {}) {
     const targetId = args.targetId ? String(args.targetId) : target.id;
     if (targetId !== target.id) return { ok: false, error: "target-not-found", targetId, labId: loaded.lab.id };
     const sessionType = args.sessionType || "monitor";
-    if (!["monitor", "metadata", "guest-ssh"].includes(sessionType)) return { ok: false, error: "invalid-session-type" };
+    if (!["monitor", "metadata", "guest-ssh", "guest-agent"].includes(sessionType)) return { ok: false, error: "invalid-session-type" };
     const attach = sessionAttachFor(sessionType, loaded.lab, target, ctx, options);
     const session = {
         id: sessionId,
@@ -1322,11 +1525,13 @@ export function openSession(args = {}, options = {}) {
         provider: loaded.lab.provider || PROVIDER_NAME,
         state: sessionStateFor(sessionType, target, attach),
         createdAt: timestamp,
-        authority: sessionType === "guest-ssh" ? "lab-mcp-bounded-guest-ssh" : "lab-mcp-metadata",
+        authority: sessionType === "guest-ssh"
+            ? "lab-mcp-bounded-guest-ssh"
+            : sessionType === "guest-agent" ? "lab-mcp-bounded-guest-agent" : "lab-mcp-metadata",
         attach,
     };
     const lab = appendLabSession(ctx, loaded.lab, session);
-    if (sessionType === "guest-ssh") {
+    if (sessionType === "guest-ssh" || sessionType === "guest-agent") {
         return { ok: true, ownerId: ctx.owner, lab: publicSessionLab(lab), target: publicSessionTarget(targetForLab(lab)), session };
     }
     return { ok: true, ownerId: ctx.owner, lab: publicLab(lab), target, session };
@@ -1718,6 +1923,46 @@ export function guestExec(args = {}, options = {}) {
     };
 }
 
+export function guestAgentStatus(args = {}, options = {}) {
+    const ctx = context(options);
+    const loaded = readLab(ctx, String(args.labId || ""));
+    if (!loaded.ok) return loaded;
+    const running = requireRunningLab(loaded.lab);
+    if (!running.ok) return running;
+    const agent = loaded.lab.guest?.agent;
+    if (!agent) return { ok: false, error: "guest-agent-not-configured", ownerId: ctx.owner, labId: loaded.lab.id };
+    const timeoutMs = boundedTimeout(args.timeoutMs, 10000);
+    const probe = runSshGuestAgentProbe(loaded.lab, { ...options, env: ctx.env, guestAgentTimeoutMs: timeoutMs });
+    const checkedAt = nowIso(options);
+    const status = publicReadinessProbeResult({
+        id: `guest-agent-status-${checkedAt.replace(/[^0-9A-Za-z._-]+/g, "-").replace(/-+$/g, "")}`,
+        labId: loaded.lab.id,
+        provider: loaded.lab.provider || PROVIDER_NAME,
+        checkedAt,
+        timeoutMs,
+        state: readinessStateFromProbe(probe),
+        ok: probe?.ok === true,
+        ready: probe?.ready === true,
+        checks: Array.isArray(probe?.checks) ? probe.checks : [],
+        diagnostics: probe?.diagnostics || { kind: "guest-agent-readiness", available: false },
+    });
+    const history = Array.isArray(agent.statusHistory) ? agent.statusHistory : [];
+    const next = {
+        ...loaded.lab,
+        updatedAt: checkedAt,
+        guest: {
+            ...(loaded.lab.guest || {}),
+            agent: {
+                ...agent,
+                lastStatus: status,
+                statusHistory: [...history.filter((entry) => entry.id !== status.id), status].slice(-50),
+            },
+        },
+    };
+    writeLab(ctx, next);
+    return { ok: status.state !== "failed", ownerId: ctx.owner, lab: publicLab(next), status };
+}
+
 export function handleLabTool(name, args = {}, options = {}) {
     if (name === "lab_status") return { ...labProviderStatus(options), labs: listLabs(options).labs };
     if (name === "lab_list") return listLabs(options);
@@ -1740,5 +1985,6 @@ export function handleLabTool(name, args = {}, options = {}) {
     if (name === "lab_guest_push") return guestPush(args, options);
     if (name === "lab_guest_pull") return guestPull(args, options);
     if (name === "lab_guest_exec") return guestExec(args, options);
+    if (name === "lab_guest_agent_status") return guestAgentStatus(args, options);
     return { ok: false, error: "unknown-lab-tool", tool: name };
 }
