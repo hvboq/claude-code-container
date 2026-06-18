@@ -255,9 +255,11 @@ Lab-runner container profile status:
   volume and sets `CCC_LAB_RUNNER_STATUS=unsupported` plus a reason. The later
   lab provider must report SKIP/unsupported instead of falling back to host
   control.
-- The image now includes QEMU/KVM userland prerequisites (`qemu-system-x86`,
-  `qemu-utils`, `ovmf`, and `cpu-checker`) so a supported lab-runner profile can
-  run VMs without manual package installation.
+- The Docker and Podman image definitions now include QEMU/KVM userland
+  prerequisites (`qemu-system-x86`, `qemu-utils`, `ovmf`, and `cpu-checker`) so
+  a supported default container or lab-runner profile can run container-local
+  VMs without manual package installation or user-provided environment
+  variables.
 - `lab-mcp` is now a separate CCC-managed MCP package registered alongside
   `device-lab-mcp`. It is always discoverable in generated Claude/Codex MCP
   config, but container-QEMU VM starts are gated by the internal

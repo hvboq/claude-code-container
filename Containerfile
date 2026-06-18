@@ -80,6 +80,10 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get update && apt-get install -y \
     scrot \
     iptables \
     nftables \
+    qemu-system-x86 \
+    qemu-utils \
+    ovmf \
+    cpu-checker \
     && rm -rf /var/lib/apt/lists/* \
     && update-alternatives --set iptables /usr/sbin/iptables-nft \
     && update-alternatives --set ip6tables /usr/sbin/ip6tables-nft \
