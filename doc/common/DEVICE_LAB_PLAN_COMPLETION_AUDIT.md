@@ -41,7 +41,7 @@ harness handoffs rather than from conversation memory.
 | Video recording across supported backends | implemented | Android ADB, iOS Simulator simctl, Windows helper, macOS SSH helper, broker-routed Android/iOS simulator paths, and video recording tests/handoff. |
 | File/path/secret policy hardening | implemented | `device-lab-mcp/src/policy/files.mjs`, `lab-mcp` file policy, file policy tests, and `TASK__file-secret-content-policy`. |
 | Lab MCP, container-QEMU provider, workspace/artifact sync, base images, snapshots, reboot, targets, sessions | implemented | `lab-mcp/src/provider.mjs`, `lab-mcp/src/tools.mjs`, `src/lab-runner-admin.ts`, lab-mcp provider/foundation/smoke tests, and lab-runner/container VM commits. |
-| Bounded guest SSH, guest exec, guest push/pull, guest-agent status/session | implemented | `lab-mcp/src/provider.mjs`, `lab_guest_*` schemas, provider tests, `TASK__lab-mcp-ssh-guest-transport`, `TASK__lab-mcp-guest-exec`, and `TASK__lab-guest-agent-session`. |
+| Bounded guest SSH, guest exec, guest push/pull, guest-agent status/session/provisioning | implemented | `lab-mcp/src/provider.mjs`, `lab_guest_*` schemas, provider tests, `TASK__lab-mcp-ssh-guest-transport`, `TASK__lab-mcp-guest-exec`, `TASK__lab-guest-agent-session`, and `TASK__lab-guest-agent-provisioning`. |
 | CLI support and package integration | implemented | `src/device-lab-admin.ts`, `src/lab-runner-admin.ts`, `src/mcp-forward.ts`, package file tests, admin smoke/prune/cleanup tests, and README/PLAN docs. |
 | Zero-configuration default container VM contract | implemented | `src/docker.ts`, `src/lab-runner-admin.ts`, docker/docker-args/lab-runner-admin tests, `ccc labs smoke`, and `TASK__container-native-vm-e2e-contract`. |
 
@@ -64,10 +64,9 @@ as explicit follow-up tasks.
 
 | ID | Remaining item | Evidence in plan | Follow-up task |
 | --- | --- | --- | --- |
-| R1 | Automatic in-guest daemon installation/provisioning for lab guest agents where safe. | PLAN states automatic in-guest daemon installation/provisioning remains provider-specific follow-up and remaining in-guest daemon work. | `TASK__lab-guest-agent-provisioning` |
-| R2 | Android provider hardening beyond the current Appium/direct-ADB surface. | PLAN states remaining Android work is provider hardening. | `TASK__android-provider-hardening` |
-| R3 | Real provider-specific in-guest transfer implementations behind bounded lab transport contracts. | PLAN states remaining policy work is real provider-specific in-guest transfer implementations. | `TASK__provider-inguest-transfer-hardening` |
-| R4 | macOS automatic SSH credential provisioning and real macOS host smoke diagnostics where feasible. | PLAN states automatic SSH credential provisioning and real macOS host smoke tests remain deferred. | `TASK__macos-real-host-smoke-ssh-provisioning` |
+| R1 | Android provider hardening beyond the current Appium/direct-ADB surface. | PLAN states remaining Android work is provider hardening. | `TASK__android-provider-hardening` |
+| R2 | Real provider-specific in-guest transfer implementations behind bounded lab transport contracts. | PLAN states remaining policy work is real provider-specific in-guest transfer implementations. | `TASK__provider-inguest-transfer-hardening` |
+| R3 | macOS automatic SSH credential provisioning and real macOS host smoke diagnostics where feasible. | PLAN states automatic SSH credential provisioning and real macOS host smoke tests remain deferred. | `TASK__macos-real-host-smoke-ssh-provisioning` |
 
 ## Needs Stronger Final Verification
 
@@ -80,14 +79,13 @@ completion before marking the native goal complete:
 | Backend matrix completeness | Run focused Android, iOS simulator, iOS real-device, Windows, macOS, broker, and lab-mcp suites and confirm each backend's documented supported/unsupported behavior is covered. |
 | Security invariants | Re-run file policy, broker auth/allowlist, destructive policy, owner isolation, physical lease, container VM contract, and lab-mcp redaction tests. |
 | Real-provider smoke boundary | Run `ccc devices smoke --real-provider` and `ccc labs smoke`; expected result may be `SKIP` on hosts without provider prerequisites, but output must remain non-starting and diagnostic. |
-| Native goal completion | Re-read this audit plus PLAN remaining markers after R1-R4 are addressed; only then consider calling native `update_goal complete`. |
+| Native goal completion | Re-read this audit plus PLAN remaining markers after R1-R3 are addressed; only then consider calling native `update_goal complete`. |
 
 ## Current Follow-Up Queue
 
-1. `TASK__lab-guest-agent-provisioning`
-2. `TASK__android-provider-hardening`
-3. `TASK__provider-inguest-transfer-hardening`
-4. `TASK__macos-real-host-smoke-ssh-provisioning`
+1. `TASK__android-provider-hardening`
+2. `TASK__provider-inguest-transfer-hardening`
+3. `TASK__macos-real-host-smoke-ssh-provisioning`
 
 The native `PLAN__device-lab-mcp.md` goal remains active until these tasks are
 closed or explicitly reclassified with durable rationale and the final

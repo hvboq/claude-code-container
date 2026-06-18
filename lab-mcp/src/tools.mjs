@@ -17,6 +17,8 @@ const GUEST_SSH = {
 const GUEST_AGENT = {
     guestAgentName: { type: "string", maxLength: 64 },
     guestAgentHealthCommand: { type: "string", maxLength: 512 },
+    guestAgentProvisionCommand: { type: "string", maxLength: 4096 },
+    guestAgentAutoProvision: { type: "boolean" },
 };
 
 export const TOOLS = [
@@ -42,4 +44,5 @@ export const TOOLS = [
     { name: "lab_guest_pull", description: "Plan or invoke a bounded provider guest transport to pull allowed guest artifacts into lab artifact state", inputSchema: { type: "object", properties: { labId: LAB_ID, guestPath: PATH_VALUE, destinationPath: PATH_VALUE, dryRun: { type: "boolean" }, replace: { type: "boolean" }, ...FILE_POLICY }, required: ["labId", "guestPath"] } },
     { name: "lab_guest_exec", description: "Run a bounded command inside a running owner-scoped lab through configured guest SSH metadata", inputSchema: { type: "object", properties: { labId: LAB_ID, command: { type: "string", maxLength: 4096 }, timeoutMs: { type: "number", minimum: 1, maximum: 600000 } }, required: ["labId", "command"] } },
     { name: "lab_guest_agent_status", description: "Probe bounded persistent guest-agent health metadata through configured guest SSH", inputSchema: { type: "object", properties: { labId: LAB_ID, timeoutMs: { type: "number", minimum: 1, maximum: 600000 } }, required: ["labId"] } },
+    { name: "lab_guest_agent_provision", description: "Run configured bounded guest-agent provisioning through guest SSH and persist sanitized status", inputSchema: { type: "object", properties: { labId: LAB_ID, timeoutMs: { type: "number", minimum: 1, maximum: 600000 } }, required: ["labId"] } },
 ];

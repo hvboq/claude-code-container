@@ -26,6 +26,7 @@ const DEFAULT_GUEST_EXEC_TIMEOUT_MS = 30000;
 const MAX_GUEST_EXEC_TIMEOUT_MS = 600000;
 const MAX_GUEST_EXEC_COMMAND_LENGTH = 4096;
 const MAX_GUEST_AGENT_HEALTH_COMMAND_LENGTH = 512;
+const MAX_GUEST_AGENT_PROVISION_COMMAND_LENGTH = 4096;
 
 function nowIso(options = {}) {
     return options.now || new Date().toISOString();
@@ -278,6 +279,8 @@ function guestAgentInput(args = {}) {
     return {
         name: args.guestAgentName ?? nested.name,
         healthCommand: args.guestAgentHealthCommand ?? nested.healthCommand,
+        provisionCommand: args.guestAgentProvisionCommand ?? nested.provisionCommand,
+        autoProvision: args.guestAgentAutoProvision ?? nested.autoProvision,
     };
 }
 
@@ -294,12 +297,21 @@ function validateGuestAgent(args = {}) {
     if (healthCommand.length > MAX_GUEST_AGENT_HEALTH_COMMAND_LENGTH || /[\u0000-\u001f]/.test(healthCommand)) {
         return { ok: false, error: "invalid-guest-agent-health-command" };
     }
+    let provisionCommand = null;
+    if (input.provisionCommand !== undefined && input.provisionCommand !== null && input.provisionCommand !== "") {
+        provisionCommand = String(input.provisionCommand);
+        if (provisionCommand.length > MAX_GUEST_AGENT_PROVISION_COMMAND_LENGTH || /[\u0000-\u001f]/.test(provisionCommand)) {
+            return { ok: false, error: "invalid-guest-agent-provision-command" };
+        }
+    }
     return {
         ok: true,
         agent: {
             name,
             protocol: "bounded-ssh-health-command",
             healthCommand,
+            provisionCommand,
+            autoProvision: input.autoProvision === true,
         },
     };
 }
@@ -329,6 +341,7 @@ function sanitizeGuestAgentStatus(status, lab, ssh, agent) {
         lab?.paths?.snapshotsDir,
         lab?.paths?.exportsDir,
         agent?.healthCommand,
+        agent?.provisionCommand,
     ]);
 }
 
@@ -351,10 +364,16 @@ function normalizeStoredGuest(ctx, guest, paths = null) {
             const statusHistory = Array.isArray(guest.agent.statusHistory)
                 ? guest.agent.statusHistory.map((entry) => sanitizeGuestAgentStatus(entry, labForRedaction, next.ssh, agent.agent)).filter(Boolean).slice(-50)
                 : [];
+            const lastProvision = sanitizeGuestAgentStatus(guest.agent.lastProvision, labForRedaction, next.ssh, agent.agent);
+            const provisionHistory = Array.isArray(guest.agent.provisionHistory)
+                ? guest.agent.provisionHistory.map((entry) => sanitizeGuestAgentStatus(entry, labForRedaction, next.ssh, agent.agent)).filter(Boolean).slice(-50)
+                : [];
             next.agent = {
                 ...agent.agent,
                 lastStatus,
                 statusHistory,
+                lastProvision,
+                provisionHistory,
             };
         }
         else {
@@ -626,6 +645,53 @@ function runSshGuestAgentProbe(lab, options = {}) {
         ready: result?.ok === true,
         checks: [{ name: "guest-agent-readiness", status: result?.ok === true ? "pass" : "fail", agent: agent.name, exitStatus: result?.status ?? null }],
         diagnostics: { kind: "guest-agent-readiness", available: true, agent: agent.name, result: publicGuestExecResult(result, lab, ssh, [paths.ssh, agent.healthCommand]) },
+    };
+}
+
+function runSshGuestAgentProvision(lab, options = {}) {
+    const ssh = lab.guest?.ssh;
+    const agent = lab.guest?.agent;
+    if (!agent) {
+        return {
+            ok: false,
+            provisioned: false,
+            checks: [{ name: "guest-agent-provision", status: "fail", reason: "guest-agent-not-configured" }],
+            diagnostics: { kind: "guest-agent-provision", available: false },
+        };
+    }
+    if (!agent.provisionCommand) {
+        return {
+            ok: false,
+            provisioned: false,
+            checks: [{ name: "guest-agent-provision", status: "fail", reason: "guest-agent-provision-not-configured", agent: agent.name }],
+            diagnostics: { kind: "guest-agent-provision", available: false, agent: agent.name },
+        };
+    }
+    if (!ssh) {
+        return {
+            ok: false,
+            provisioned: false,
+            checks: [{ name: "guest-agent-provision", status: "fail", reason: "guest-ssh-not-configured", agent: agent.name }],
+            diagnostics: { kind: "guest-agent-provision", available: false, agent: agent.name },
+        };
+    }
+    const paths = sshCommandPaths(options.env || process.env, options);
+    if (!paths.ssh) {
+        return {
+            ok: false,
+            provisioned: false,
+            checks: [{ name: "guest-agent-provision", status: "fail", reason: "ssh-command-missing", agent: agent.name }],
+            diagnostics: { kind: "guest-agent-provision", available: false, agent: agent.name },
+        };
+    }
+    const runner = sshRunner(options);
+    const args = [...sshBaseArgs(ssh), sshDestination(ssh), agent.provisionCommand];
+    const result = runner(paths.ssh, args, { cwd: lab.paths.labDir, env: options.env || process.env, timeoutMs: boundedTimeout(options.guestAgentProvisionTimeoutMs || options.sshTimeoutMs || 30000, 30000) });
+    return {
+        ok: result?.ok === true,
+        provisioned: result?.ok === true,
+        checks: [{ name: "guest-agent-provision", status: result?.ok === true ? "pass" : "fail", agent: agent.name, exitStatus: result?.status ?? null }],
+        diagnostics: { kind: "guest-agent-provision", available: true, agent: agent.name, result: publicGuestExecResult(result, lab, ssh, [paths.ssh, agent.healthCommand, agent.provisionCommand]) },
     };
 }
 
@@ -1077,7 +1143,10 @@ function publicGuest(guest) {
             name: guest.agent.name,
             protocol: guest.agent.protocol,
             healthCommandConfigured: Boolean(guest.agent.healthCommand),
+            provisionCommandConfigured: Boolean(guest.agent.provisionCommand),
+            autoProvision: guest.agent.autoProvision === true,
             lastStatus: guest.agent.lastStatus || null,
+            lastProvision: guest.agent.lastProvision || null,
         }
         : null;
     const result = { ...guest };
@@ -1101,6 +1170,11 @@ function publicLab(lab) {
     if (guest !== undefined) result.guest = guest;
     else delete result.guest;
     return result;
+}
+
+function publicMaterializedResult(result) {
+    if (!result || typeof result !== "object") return result;
+    return result.lab ? { ...result, lab: publicLab(result.lab) } : result;
 }
 
 function publicQemuArgs(args) {
@@ -1180,6 +1254,7 @@ function guestAgentSessionAttach(lab, target, ctx, options = {}) {
         rawSocketAvailable: false,
         capabilities: [],
         statusTool: "lab_guest_agent_status",
+        provisionTool: "lab_guest_agent_provision",
         commandTool: "lab_guest_exec",
         transferTools: ["lab_guest_push", "lab_guest_pull"],
     };
@@ -1206,9 +1281,12 @@ function guestAgentSessionAttach(lab, target, ctx, options = {}) {
             name: agent.name,
             protocol: agent.protocol,
             healthCommandConfigured: Boolean(agent.healthCommand),
+            provisionCommandConfigured: Boolean(agent.provisionCommand),
+            autoProvision: agent.autoProvision === true,
             lastStatus: agent.lastStatus || null,
+            lastProvision: agent.lastProvision || null,
         },
-        capabilities: ["lab_guest_agent_status", "lab_guest_exec", "lab_guest_push", "lab_guest_pull"],
+        capabilities: ["lab_guest_agent_status", "lab_guest_agent_provision", "lab_guest_exec", "lab_guest_push", "lab_guest_pull"],
         note: "Use bounded lab_guest_agent_status and lab guest tools; raw daemon sockets and interactive shells are not exposed.",
     };
 }
@@ -1440,7 +1518,9 @@ export function startLab(args = {}, options = {}) {
         runtime: { pid: started.pid || null, command: status.qemu, args: startArgs, startedAt: timestamp },
     };
     writeLab(ctx, lab);
-    return { ok: true, ownerId: ctx.owner, lab: publicLab(lab), materialized, started: publicExecution(started) };
+    const shouldAutoProvision = lab.guest?.agent?.autoProvision === true && Boolean(lab.guest?.agent?.provisionCommand);
+    const provision = shouldAutoProvision ? guestAgentProvision({ labId: lab.id }, options) : null;
+    return { ok: true, ownerId: ctx.owner, lab: provision?.lab || publicLab(lab), materialized: publicMaterializedResult(materialized), started: publicExecution(started), guestAgentProvision: provision ? { ok: provision.ok, status: provision.status } : undefined };
 }
 
 export function rebootLab(args = {}, options = {}) {
@@ -1963,6 +2043,47 @@ export function guestAgentStatus(args = {}, options = {}) {
     return { ok: status.state !== "failed", ownerId: ctx.owner, lab: publicLab(next), status };
 }
 
+export function guestAgentProvision(args = {}, options = {}) {
+    const ctx = context(options);
+    const loaded = readLab(ctx, String(args.labId || ""));
+    if (!loaded.ok) return loaded;
+    const running = requireRunningLab(loaded.lab);
+    if (!running.ok) return running;
+    const agent = loaded.lab.guest?.agent;
+    if (!agent) return { ok: false, error: "guest-agent-not-configured", ownerId: ctx.owner, labId: loaded.lab.id };
+    if (!agent.provisionCommand) return { ok: false, error: "guest-agent-provision-not-configured", ownerId: ctx.owner, labId: loaded.lab.id };
+    const timeoutMs = boundedTimeout(args.timeoutMs, 30000);
+    const probe = runSshGuestAgentProvision(loaded.lab, { ...options, env: ctx.env, guestAgentProvisionTimeoutMs: timeoutMs });
+    const checkedAt = nowIso(options);
+    const status = publicReadinessProbeResult({
+        id: `guest-agent-provision-${checkedAt.replace(/[^0-9A-Za-z._-]+/g, "-").replace(/-+$/g, "")}`,
+        labId: loaded.lab.id,
+        provider: loaded.lab.provider || PROVIDER_NAME,
+        checkedAt,
+        timeoutMs,
+        state: probe?.ok === true ? "ready" : "failed",
+        ok: probe?.ok === true,
+        provisioned: probe?.provisioned === true,
+        checks: Array.isArray(probe?.checks) ? probe.checks : [],
+        diagnostics: probe?.diagnostics || { kind: "guest-agent-provision", available: false },
+    });
+    const history = Array.isArray(agent.provisionHistory) ? agent.provisionHistory : [];
+    const next = {
+        ...loaded.lab,
+        updatedAt: checkedAt,
+        guest: {
+            ...(loaded.lab.guest || {}),
+            agent: {
+                ...agent,
+                lastProvision: status,
+                provisionHistory: [...history.filter((entry) => entry.id !== status.id), status].slice(-50),
+            },
+        },
+    };
+    writeLab(ctx, next);
+    return { ok: status.state !== "failed", ownerId: ctx.owner, lab: publicLab(next), status };
+}
+
 export function handleLabTool(name, args = {}, options = {}) {
     if (name === "lab_status") return { ...labProviderStatus(options), labs: listLabs(options).labs };
     if (name === "lab_list") return listLabs(options);
@@ -1986,5 +2107,6 @@ export function handleLabTool(name, args = {}, options = {}) {
     if (name === "lab_guest_pull") return guestPull(args, options);
     if (name === "lab_guest_exec") return guestExec(args, options);
     if (name === "lab_guest_agent_status") return guestAgentStatus(args, options);
+    if (name === "lab_guest_agent_provision") return guestAgentProvision(args, options);
     return { ok: false, error: "unknown-lab-tool", tool: name };
 }

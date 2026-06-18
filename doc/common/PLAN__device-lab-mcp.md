@@ -300,11 +300,13 @@ Lab-runner container profile status:
   redacted public results; labs without SSH metadata still return explicit
   unavailable/skipped diagnostics. `lab_open_session` also supports bounded
   `guest-ssh` and `guest-agent` session metadata that advertises `lab_guest_exec`,
-  `lab_guest_agent_status`, and guest transfer tools without exposing raw
-  interactive shell authority. `lab_guest_agent_status` records sanitized
-  persistent health state for explicitly configured guest agents. Automatic
-  in-guest daemon installation and provisioning remain provider-specific
-  follow-up work.
+  `lab_guest_agent_status`, `lab_guest_agent_provision`, and guest transfer
+  tools without exposing raw interactive shell authority. `lab_guest_agent_status`
+  records sanitized persistent health state for explicitly configured guest
+  agents. `lab_guest_agent_provision` runs an explicitly configured bounded
+  provisioning command through the same guest SSH channel, records sanitized
+  provisioning state/history, and `lab_start` runs it automatically only when
+  the lab opted into `guestAgentAutoProvision`.
 - `npm run smoke:lab-mcp` runs a fake-provider lab-mcp smoke job for CI and
   local automation. It uses temporary lab state plus injected fake QEMU and guest
   transport runners to exercise provider status, image import, lab creation,
@@ -1643,9 +1645,9 @@ Required hardening before treating the design as production-ready:
   starting devices. `lab_open_session` now records bounded `guest-ssh` and
   `guest-agent` session metadata for labs with configured SSH and an explicit
   guest-agent health command, and `lab_guest_agent_status` persists sanitized
-  agent health state. Remaining in-guest daemon work is automatic
-  installation/provisioning inside provider images, not raw interactive shell
-  exposure.
+  agent health state. `lab_guest_agent_provision` now covers explicit bounded
+  guest-agent provisioning commands, including opt-in auto provisioning during
+  `lab_start`, without exposing raw interactive shell authority.
 - Owner identity hardening is implemented: host CLI and in-container MCP now
   share a canonical profile/worktree-aware owner basis, with tests covering
   profile separation, worktree separation, broker CLI routing, and MCP context
@@ -1707,12 +1709,11 @@ requirement-by-requirement completion audit for this plan. As of the audit,
 the broad device-lab MCP architecture, backend matrix, broker, Appium paths,
 video recording, file policy, lab-mcp container VM contract, and guest
 transport/status/session layers are implemented. The native plan goal is not
-yet closed because the audit still tracks four remaining implementation
-families: bounded guest-agent daemon provisioning, Android provider hardening,
-real provider-specific in-guest transfer hardening, and macOS SSH credential /
-real-host smoke diagnostics. Final completion requires those items to close or
-be durably reclassified, followed by the final verification described in the
-audit.
+yet closed because the audit still tracks three remaining implementation
+families: Android provider hardening, real provider-specific in-guest transfer
+hardening, and macOS SSH credential / real-host smoke diagnostics. Final
+completion requires those items to close or be durably reclassified, followed by
+the final verification described in the audit.
 
 ## Milestones
 

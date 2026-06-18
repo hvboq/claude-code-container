@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
     createLab,
     exportArtifacts,
+    guestAgentProvision,
     guestAgentStatus,
     guestExec,
     guestPull,
@@ -1081,13 +1082,15 @@ describe("lab-mcp container-QEMU provider", () => {
                     rawShellAvailable: false,
                     rawSocketAvailable: false,
                     statusTool: "lab_guest_agent_status",
+                    provisionTool: "lab_guest_agent_provision",
                     commandTool: "lab_guest_exec",
                     transferTools: ["lab_guest_push", "lab_guest_pull"],
-                    capabilities: ["lab_guest_agent_status", "lab_guest_exec", "lab_guest_push", "lab_guest_pull"],
+                    capabilities: ["lab_guest_agent_status", "lab_guest_agent_provision", "lab_guest_exec", "lab_guest_push", "lab_guest_pull"],
                     agent: expect.objectContaining({
                         name: "ccc-agent",
                         protocol: "bounded-ssh-health-command",
                         healthCommandConfigured: true,
+                        provisionCommandConfigured: false,
                         lastStatus: expect.objectContaining({ state: "ready" }),
                     }),
                 }),
@@ -1098,6 +1101,244 @@ describe("lab-mcp container-QEMU provider", () => {
         expect(JSON.stringify(session)).not.toContain(healthCommand);
         expect(JSON.stringify(session)).not.toContain("/usr/bin/ssh");
         expect(JSON.stringify(session)).not.toContain("args");
+    });
+
+    it("runs bounded guest-agent provisioning explicitly and during opted-in start without leaking commands", () => {
+        const root = tempRoot();
+        const env = {
+            CCC_DEVICE_LAB_OWNER_BASIS: "ccc-guest-agent-provision:/project/example",
+            CCC_LAB_RUNNER: "1",
+            CCC_LAB_RUNNER_STATUS: "ready",
+        };
+        const ownerRoot = join(root, "owners", ownerId(env));
+        mkdirSync(join(ownerRoot, "keys"), { recursive: true });
+        const keyPath = join(ownerRoot, "keys", "id_ed25519");
+        writeFileSync(keyPath, "private-key");
+        const healthCommand = "systemctl is-active ccc-agent";
+        const provisionCommand = "install-ccc-agent --mode bounded";
+        const created = createLab({
+            name: "Guest Agent Provision VM",
+            guestSshHost: "127.0.0.1",
+            guestSshUser: "ccc",
+            guestSshKeyPath: keyPath,
+            guestAgentName: "ccc-agent",
+            guestAgentHealthCommand: healthCommand,
+            guestAgentProvisionCommand: provisionCommand,
+        }, { env, stateRoot: root });
+        expect(created).toEqual(expect.objectContaining({
+            ok: true,
+            lab: expect.objectContaining({
+                guest: expect.objectContaining({
+                    agent: expect.objectContaining({
+                        provisionCommandConfigured: true,
+                        autoProvision: false,
+                    }),
+                }),
+            }),
+        }));
+        expect(JSON.stringify(created)).not.toContain(provisionCommand);
+
+        expect(guestAgentProvision({ labId: "guest-agent-provision-vm" }, { env, stateRoot: root })).toEqual(expect.objectContaining({
+            ok: false,
+            error: "lab-not-running",
+        }));
+        expect(startLab({ labId: "guest-agent-provision-vm" }, {
+            env,
+            stateRoot: root,
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: () => ({ ok: true, pid: 7980 }),
+        }).guestAgentProvision).toBeUndefined();
+
+        const calls: Array<{ command: string; args: string[] }> = [];
+        const provisioned = guestAgentProvision({ labId: "guest-agent-provision-vm", timeoutMs: 7000 }, {
+            env,
+            stateRoot: root,
+            sshPath: "/usr/bin/ssh",
+            processExists: () => true,
+            sshCommandRunner: (command: string, args: string[]) => {
+                calls.push({ command, args });
+                return { ok: true, status: 0, stdout: `installed ${keyPath} ${provisionCommand}`, stderr: created.lab.paths.labDir };
+            },
+        });
+        expect(provisioned).toEqual(expect.objectContaining({
+            ok: true,
+            status: expect.objectContaining({
+                state: "ready",
+                provisioned: true,
+                checks: expect.arrayContaining([
+                    expect.objectContaining({ name: "guest-agent-provision", status: "pass", agent: "ccc-agent" }),
+                ]),
+            }),
+            lab: expect.objectContaining({
+                guest: expect.objectContaining({
+                    agent: expect.objectContaining({
+                        lastProvision: expect.objectContaining({ state: "ready", provisioned: true }),
+                    }),
+                }),
+            }),
+        }));
+        expect(calls).toHaveLength(1);
+        expect(calls[0]).toEqual(expect.objectContaining({
+            command: "/usr/bin/ssh",
+            args: expect.arrayContaining([provisionCommand]),
+        }));
+        expect(JSON.stringify(provisioned)).not.toContain(keyPath);
+        expect(JSON.stringify(provisioned)).not.toContain(provisionCommand);
+        expect(JSON.stringify(provisioned)).not.toContain("/usr/bin/ssh");
+        expect(JSON.stringify(provisioned)).not.toContain("args");
+
+        const auto = createLab({
+            name: "Guest Agent Auto Provision VM",
+            guestSshHost: "127.0.0.1",
+            guestSshUser: "ccc",
+            guestSshKeyPath: keyPath,
+            guestAgentName: "ccc-agent",
+            guestAgentHealthCommand: healthCommand,
+            guestAgentProvisionCommand: provisionCommand,
+            guestAgentAutoProvision: true,
+        }, { env, stateRoot: root });
+        expect(auto.ok).toBe(true);
+        const autoCalls: Array<{ command: string; args: string[] }> = [];
+        const started = startLab({ labId: "guest-agent-auto-provision-vm" }, {
+            env,
+            stateRoot: root,
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: () => ({ ok: true, pid: 7981 }),
+            sshPath: "/usr/bin/ssh",
+            sshCommandRunner: (command: string, args: string[]) => {
+                autoCalls.push({ command, args });
+                return { ok: true, status: 0, stdout: `auto ${provisionCommand}`, stderr: keyPath };
+            },
+        });
+        expect(started).toEqual(expect.objectContaining({
+            ok: true,
+            guestAgentProvision: expect.objectContaining({
+                ok: true,
+                status: expect.objectContaining({ provisioned: true }),
+            }),
+            lab: expect.objectContaining({
+                guest: expect.objectContaining({
+                    agent: expect.objectContaining({
+                        autoProvision: true,
+                        lastProvision: expect.objectContaining({ provisioned: true }),
+                    }),
+                }),
+            }),
+        }));
+        expect(autoCalls).toHaveLength(1);
+        expect(autoCalls[0].args).toEqual(expect.arrayContaining([provisionCommand]));
+        expect(JSON.stringify(started)).not.toContain(keyPath);
+        expect(JSON.stringify(started)).not.toContain(provisionCommand);
+        expect(JSON.stringify(started)).not.toContain("/usr/bin/ssh");
+        expect(JSON.stringify(started)).not.toContain("args");
+    });
+
+    it("does not auto-provision without a configured provision command and fails safely without guest SSH", () => {
+        const root = tempRoot();
+        const env = {
+            CCC_DEVICE_LAB_OWNER_BASIS: "ccc-guest-agent-provision-guards:/project/example",
+            CCC_LAB_RUNNER: "1",
+            CCC_LAB_RUNNER_STATUS: "ready",
+        };
+        const ownerRoot = join(root, "owners", ownerId(env));
+        mkdirSync(join(ownerRoot, "keys"), { recursive: true });
+        const keyPath = join(ownerRoot, "keys", "id_ed25519");
+        writeFileSync(keyPath, "private-key");
+        const healthCommand = "systemctl is-active ccc-agent";
+        const provisionCommand = "install-ccc-agent --mode bounded";
+
+        const autoWithoutCommand = createLab({
+            name: "Guest Agent Auto No Command VM",
+            guestSshHost: "127.0.0.1",
+            guestSshUser: "ccc",
+            guestSshKeyPath: keyPath,
+            guestAgentName: "ccc-agent",
+            guestAgentHealthCommand: healthCommand,
+            guestAgentAutoProvision: true,
+        }, { env, stateRoot: root });
+        expect(autoWithoutCommand.ok).toBe(true);
+        const autoCalls: Array<{ command: string; args: string[] }> = [];
+        const autoStarted = startLab({ labId: "guest-agent-auto-no-command-vm" }, {
+            env,
+            stateRoot: root,
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: () => ({ ok: true, pid: 7982 }),
+            sshPath: "/usr/bin/ssh",
+            sshCommandRunner: (command: string, args: string[]) => {
+                autoCalls.push({ command, args });
+                return { ok: true, status: 0, stdout: "unexpected", stderr: "" };
+            },
+        });
+        expect(autoStarted).toEqual(expect.objectContaining({
+            ok: true,
+            guestAgentProvision: undefined,
+            lab: expect.objectContaining({
+                guest: expect.objectContaining({
+                    agent: expect.objectContaining({
+                        autoProvision: true,
+                        provisionCommandConfigured: false,
+                    }),
+                }),
+            }),
+        }));
+        expect(autoCalls).toHaveLength(0);
+
+        const missingSsh = createLab({
+            name: "Guest Agent Provision Missing SSH VM",
+            guestSshHost: "127.0.0.1",
+            guestSshUser: "ccc",
+            guestSshKeyPath: keyPath,
+            guestAgentName: "ccc-agent",
+            guestAgentHealthCommand: healthCommand,
+            guestAgentProvisionCommand: provisionCommand,
+        }, { env, stateRoot: root });
+        expect(missingSsh.ok).toBe(true);
+        expect(startLab({ labId: "guest-agent-provision-missing-ssh-vm" }, {
+            env,
+            stateRoot: root,
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: () => ({ ok: true, pid: 7983 }),
+        }).ok).toBe(true);
+        const labFile = join(missingSsh.lab.paths.labDir, "lab.json");
+        const raw = JSON.parse(readFileSync(labFile, "utf8"));
+        delete raw.guest.ssh;
+        writeFileSync(labFile, JSON.stringify(raw, null, 2));
+        const missingSshCalls: Array<{ command: string; args: string[] }> = [];
+        const provisioned = guestAgentProvision({ labId: "guest-agent-provision-missing-ssh-vm" }, {
+            env,
+            stateRoot: root,
+            sshPath: "/usr/bin/ssh",
+            processExists: () => true,
+            sshCommandRunner: (command: string, args: string[]) => {
+                missingSshCalls.push({ command, args });
+                return { ok: true, status: 0, stdout: "unexpected", stderr: "" };
+            },
+        });
+        expect(provisioned).toEqual(expect.objectContaining({
+            ok: false,
+            status: expect.objectContaining({
+                state: "failed",
+                provisioned: false,
+                checks: expect.arrayContaining([
+                    expect.objectContaining({ name: "guest-agent-provision", status: "fail", reason: "guest-ssh-not-configured" }),
+                ]),
+            }),
+            lab: expect.objectContaining({
+                guest: expect.objectContaining({
+                    agent: expect.objectContaining({
+                        lastProvision: expect.objectContaining({ state: "failed", provisioned: false }),
+                    }),
+                }),
+            }),
+        }));
+        expect(missingSshCalls).toHaveLength(0);
+        expect(JSON.stringify(provisioned)).not.toContain(provisionCommand);
+        expect(JSON.stringify(provisioned)).not.toContain("/usr/bin/ssh");
+        expect(JSON.stringify(provisioned)).not.toContain("args");
     });
 
     it("sanitizes tampered persisted guest-agent status before public responses", () => {
@@ -1112,6 +1353,7 @@ describe("lab-mcp container-QEMU provider", () => {
         const keyPath = join(ownerRoot, "keys", "id_ed25519");
         writeFileSync(keyPath, "private-key");
         const healthCommand = "systemctl is-active ccc-agent";
+        const provisionCommand = "install-ccc-agent --mode bounded";
         const created = createLab({
             name: "Guest Agent Tamper VM",
             guestSshHost: "127.0.0.1",
@@ -1131,6 +1373,7 @@ describe("lab-mcp container-QEMU provider", () => {
 
         const labFile = join(created.lab.paths.labDir, "lab.json");
         const raw = JSON.parse(readFileSync(labFile, "utf8"));
+        raw.guest.agent.provisionCommand = provisionCommand;
         raw.guest.agent.lastStatus = {
             id: "tampered",
             state: "ready",
@@ -1146,6 +1389,22 @@ describe("lab-mcp container-QEMU provider", () => {
                 id: "tampered-history",
                 state: "ready",
                 diagnostics: { stdout: `${keyPath} ${healthCommand} ${created.lab.paths.workspaceDir}` },
+            },
+        ];
+        raw.guest.agent.lastProvision = {
+            id: "tampered-provision",
+            state: "ready",
+            ok: true,
+            diagnostics: {
+                args: ["ssh", keyPath, provisionCommand],
+                stdout: `installed ${keyPath} ${provisionCommand} ${created.lab.paths.labDir}`,
+            },
+        };
+        raw.guest.agent.provisionHistory = [
+            {
+                id: "tampered-provision-history",
+                state: "ready",
+                diagnostics: { stdout: `${keyPath} ${provisionCommand} ${created.lab.paths.workspaceDir}` },
             },
         ];
         writeFileSync(labFile, JSON.stringify(raw, null, 2));
@@ -1165,16 +1424,27 @@ describe("lab-mcp container-QEMU provider", () => {
         expect(listedStatusJson).not.toContain(created.lab.paths.artifactsDir);
         expect(listedStatusJson).not.toContain(created.lab.paths.workspaceDir);
         expect(listedStatusJson).not.toContain("args");
+        const listedProvisionJson = JSON.stringify(listed.labs[0].guest.agent.lastProvision);
+        expect(listedProvisionJson).not.toContain(keyPath);
+        expect(listedProvisionJson).not.toContain(provisionCommand);
+        expect(listedProvisionJson).not.toContain(created.lab.paths.labDir);
+        expect(listedProvisionJson).not.toContain(created.lab.paths.workspaceDir);
+        expect(listedProvisionJson).not.toContain("args");
 
         const sessionJson = JSON.stringify(session);
         expect(sessionJson).not.toContain(keyPath);
         expect(sessionJson).not.toContain(healthCommand);
+        expect(sessionJson).not.toContain(provisionCommand);
         expect(sessionJson).not.toContain(created.lab.paths.labDir);
         expect(sessionJson).not.toContain(created.lab.paths.artifactsDir);
         expect(sessionJson).not.toContain(created.lab.paths.workspaceDir);
         expect(sessionJson).not.toContain("args");
         expect(session.session.attach.agent.lastStatus).toEqual(expect.objectContaining({
             id: "tampered",
+            state: "ready",
+        }));
+        expect(session.session.attach.agent.lastProvision).toEqual(expect.objectContaining({
+            id: "tampered-provision",
             state: "ready",
         }));
     });
