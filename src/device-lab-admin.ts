@@ -159,6 +159,74 @@ function smokeDetail(mode: SmokeMode, normal: string, realProvider: string): str
     return mode === "real-provider" ? realProvider : normal;
 }
 
+function smokePathCheck(command: string): CommandResult {
+    return {
+        command: `${command} path-check`,
+        status: 0,
+        stdout: "",
+        stderr: "",
+    };
+}
+
+function macosSmokeResult(tools: Record<string, string | null>, mode: SmokeMode, timeoutMs: number): SmokeResult {
+    const macosProvider = tools.tart || tools.vz || tools.utmctl;
+    if (!macosProvider) {
+        return { backend: "macos-vm", status: "SKIP", detail: "missing tart, vz, utmctl" };
+    }
+
+    const provider = smokeCommand(macosProvider, ["--version"], timeoutMs);
+    const commands: CommandResult[] = [provider];
+    if (provider.status !== 0) {
+        return {
+            backend: "macos-vm",
+            status: "FAIL",
+            detail: provider.stderr || provider.stdout || `command exited ${provider.status}`,
+            commands,
+        };
+    }
+
+    if (mode !== "real-provider") {
+        return { backend: "macos-vm", status: "PASS", detail: "macOS VM provider responded", commands };
+    }
+
+    const ssh = commandPath("ssh");
+    const scp = commandPath("scp");
+    const missingBridgeTools = [
+        ["ssh", ssh],
+        ["scp", scp],
+    ].filter(([, path]) => !path).map(([tool]) => tool);
+    if (missingBridgeTools.length > 0) {
+        return {
+            backend: "macos-vm",
+            status: "SKIP",
+            detail: `missing ${missingBridgeTools.join(", ")}`,
+            commands,
+        };
+    }
+
+    const sshTool = ssh as string;
+    const scpTool = scp as string;
+    const sshVersion = smokeCommand(sshTool, ["-V"], timeoutMs);
+    const bridgeCommands = [sshVersion, smokePathCheck(scpTool)];
+    commands.push(...bridgeCommands);
+    const failed = bridgeCommands.find((result) => result.status !== 0);
+    if (failed) {
+        return {
+            backend: "macos-vm",
+            status: "FAIL",
+            detail: failed.stderr || failed.stdout || `command exited ${failed.status}`,
+            commands,
+        };
+    }
+
+    return {
+        backend: "macos-vm",
+        status: "PASS",
+        detail: "real provider macOS VM CLI and SSH bridge responded; SCP bridge tool found; no VM started",
+        commands,
+    };
+}
+
 export function deviceLabSmoke(cwd = process.cwd(), timeoutMs = 5000, profile?: string, options: SmokeOptions = {}): { ownerId: string; mode: SmokeMode; results: SmokeResult[] } {
     const ownerId = deviceLabOwnerId(cwd, profile);
     const mode = options.mode || "prerequisite";
@@ -195,12 +263,7 @@ export function deviceLabSmoke(cwd = process.cwd(), timeoutMs = 5000, profile?: 
         results.push(smokeFromCommands("windows-sandbox", [[tools.wsb, ["--help"]]], smokeDetail(mode, "wsb CLI responded", "real provider Windows Sandbox CLI responded; no sandbox started"), timeoutMs));
     }
 
-    const macosProvider = tools.tart || tools.vz || tools.utmctl;
-    if (!macosProvider) {
-        results.push({ backend: "macos-vm", status: "SKIP", detail: "missing tart, vz, utmctl" });
-    } else {
-        results.push(smokeFromCommands("macos-vm", [[macosProvider, ["--version"]]], smokeDetail(mode, "macOS VM provider responded", "real provider macOS VM CLI responded; no VM started"), timeoutMs));
-    }
+    results.push(macosSmokeResult(tools, mode, timeoutMs));
 
     return { ownerId, mode, results };
 }

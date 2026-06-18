@@ -1486,8 +1486,14 @@ macOS helper/SSH bridge status:
 - Tests use fake `ssh` and `scp` commands with the fake `tart` provider, so
   bridge behavior and helper auto-provisioning are covered without a real macOS
   VM.
-- Automatic SSH credential provisioning and real macOS host smoke tests remain
-  deferred.
+- `ccc devices smoke --real-provider` checks macOS VM provider CLI readiness,
+  SSH bridge command readiness, and local SCP bridge-tool presence without
+  creating, starting, stopping, or deleting a VM.
+- Automatic guest SSH credential installation is manual-required unless an
+  existing trusted SSH channel or image customization step is supplied. CCC can
+  provision its helper over an already trusted SSH/SCP bridge, but it must not
+  bypass guest login, TCC, provider security prompts, or write
+  `authorized_keys` without that trust boundary already being established.
 
 ## CLI support
 
@@ -1729,11 +1735,9 @@ Required hardening before treating the design as production-ready:
 requirement-by-requirement completion audit for this plan. As of the audit,
 the broad device-lab MCP architecture, backend matrix, broker, Appium paths,
 video recording, file policy, lab-mcp container VM contract, and guest
-transport/status/session layers are implemented. The native plan goal is not
-yet closed because the audit still tracks one remaining implementation family:
-macOS SSH credential / real-host smoke diagnostics. Final
-completion requires those items to close or be durably reclassified, followed by
-the final verification described in the audit.
+transport/status/session layers are implemented. The audit currently names no
+remaining implementation items. The native plan goal should close only after
+final verification proves the PLAN, source, tests, and audit still agree.
 
 ## Milestones
 

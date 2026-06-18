@@ -56,15 +56,12 @@ harness handoffs rather than from conversation memory.
 | OCR, target-by-window actions, and richer target-by-element desktop actions | explicit-deferred | PLAN names these as later hardening slices, not current completion blockers. |
 | Optional future backend/provider plugins and optional future tools | explicit-deferred | PLAN reserves extension points but does not require all possible future backends before current completion. |
 | Full real hardware/macOS/Windows host E2E in ordinary CI | explicit-deferred | Current tests use fake host tools; real-provider smoke is opt-in and reports readiness/inventory without starting devices. |
+| Automatic macOS guest SSH credential installation without existing trust | explicit-deferred | PLAN classifies this as manual-required unless an existing trusted SSH channel or image customization step is supplied; CCC may provision its helper over trusted SSH/SCP but must not bypass guest login, TCC, provider prompts, or write `authorized_keys` without that trust boundary. |
 
 ## Remaining Implementation Work
 
-These items are still named by the plan as remaining work and have been queued
-as explicit follow-up tasks.
-
-| ID | Remaining item | Evidence in plan | Follow-up task |
-| --- | --- | --- | --- |
-| R1 | macOS automatic SSH credential provisioning and real macOS host smoke diagnostics where feasible. | PLAN states automatic SSH credential provisioning and real macOS host smoke tests remain deferred. | `TASK__macos-real-host-smoke-ssh-provisioning` |
+No remaining implementation items are currently named by
+`PLAN__device-lab-mcp.md`.
 
 ## Needs Stronger Final Verification
 
@@ -76,13 +73,13 @@ completion before marking the native goal complete:
 | Full required common MCP tool list | Compare every required tool in PLAN with `device-lab-mcp/src/tools.mjs`, server routing, and backend handlers; run the foundation test suite. |
 | Backend matrix completeness | Run focused Android, iOS simulator, iOS real-device, Windows, macOS, broker, and lab-mcp suites and confirm each backend's documented supported/unsupported behavior is covered. |
 | Security invariants | Re-run file policy, broker auth/allowlist, destructive policy, owner isolation, physical lease, container VM contract, and lab-mcp redaction tests. |
-| Real-provider smoke boundary | Run `ccc devices smoke --real-provider` and `ccc labs smoke`; expected result may be `SKIP` on hosts without provider prerequisites, but output must remain non-starting and diagnostic. |
-| Native goal completion | Re-read this audit plus PLAN remaining markers after R1 is addressed; only then consider calling native `update_goal complete`. |
+| Real-provider smoke boundary | Run `ccc devices smoke --real-provider` and `ccc labs smoke`; expected result may be `SKIP` on hosts without provider prerequisites, but output must remain non-starting and diagnostic. macOS VM real-provider smoke must include provider CLI readiness, SSH bridge command readiness, and SCP bridge-tool presence when provider prerequisites are present. |
+| Native goal completion | Re-read this audit plus PLAN remaining markers and rerun final verification; only then consider calling native `update_goal complete`. |
 
 ## Current Follow-Up Queue
 
-1. `TASK__macos-real-host-smoke-ssh-provisioning`
+No follow-up tasks are queued by this audit.
 
-The native `PLAN__device-lab-mcp.md` goal remains active until these tasks are
-closed or explicitly reclassified with durable rationale and the final
-completion verification passes.
+The native `PLAN__device-lab-mcp.md` goal remains active until final
+completion verification proves the PLAN, source, tests, and this audit still
+agree.

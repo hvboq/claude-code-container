@@ -45,6 +45,8 @@ describe("device-lab admin smoke diagnostics", () => {
         fixture.writeTool(binDir, "xcodebuild", recorder);
         fixture.writeTool(binDir, "wsb", recorder);
         fixture.writeTool(binDir, "tart", recorder);
+        fixture.writeTool(binDir, "ssh", recorder);
+        fixture.writeTool(binDir, "scp", recorder);
 
         const smoke = formatDevicesSmoke(cwd, 250, undefined, { mode: "real-provider" });
 
@@ -55,7 +57,8 @@ describe("device-lab admin smoke diagnostics", () => {
         expect(smoke).toContain("ios-simulator: PASS - real provider simctl inventory responded; no simulator booted");
         expect(smoke).toContain("ios-device: PASS - real provider xctrace/xcodebuild inventory responded; no device claimed");
         expect(smoke).toContain("windows-sandbox: PASS - real provider Windows Sandbox CLI responded; no sandbox started");
-        expect(smoke).toContain("macos-vm: PASS - real provider macOS VM CLI responded; no VM started");
+        expect(smoke).toContain("macos-vm: PASS - real provider macOS VM CLI and SSH bridge responded; SCP bridge tool found; no VM started");
+        expect(smoke).toContain(`${join(binDir, "scp")} path-check -> 0`);
         const commandLog = readFileSync(logPath, "utf-8");
         expect(commandLog).toContain("adb version");
         expect(commandLog).toContain("emulator -list-avds");
@@ -64,7 +67,42 @@ describe("device-lab admin smoke diagnostics", () => {
         expect(commandLog).toContain("xcodebuild -version");
         expect(commandLog).toContain("wsb --help");
         expect(commandLog).toContain("tart --version");
+        expect(commandLog).toContain("ssh -V");
         expect(commandLog).not.toMatch(/\b(start|run|launch|boot|delete|stop|shutdown)\b/);
+    });
+
+    it("reports missing macOS SSH/SCP bridge tools in real provider smoke without starting VMs", () => {
+        const cwd = "/project/admin-smoke-real-provider-macos-bridge-test";
+        fixture.setupFixture(cwd);
+        const binDir = join(fixture.homeDir, "bin");
+        mkdirSync(binDir, { recursive: true });
+        process.env.PATH = binDir;
+        fixture.writeTool(binDir, "tart", "echo tart-ok; exit 0");
+
+        const smoke = formatDevicesSmoke(cwd, 250, undefined, { mode: "real-provider" });
+
+        expect(smoke).toContain("macos-vm: SKIP - missing ssh, scp");
+        expect(smoke).toContain(`${join(binDir, "tart")} --version -> 0`);
+        expect(smoke).not.toMatch(/\b(tart|vz|utmctl) (start|run|launch|boot|delete|stop|shutdown)\b/);
+    });
+
+    it.each([
+        { presentTool: "ssh", missingDetail: "missing scp" },
+        { presentTool: "scp", missingDetail: "missing ssh" },
+    ])("reports missing macOS $missingDetail bridge tool in real provider smoke", ({ presentTool, missingDetail }) => {
+        const cwd = `/project/admin-smoke-real-provider-macos-${presentTool}-only-test`;
+        fixture.setupFixture(cwd);
+        const binDir = join(fixture.homeDir, "bin");
+        mkdirSync(binDir, { recursive: true });
+        process.env.PATH = binDir;
+        fixture.writeTool(binDir, "tart", "echo tart-ok; exit 0");
+        fixture.writeTool(binDir, presentTool, "echo bridge-ok; exit 0");
+
+        const smoke = formatDevicesSmoke(cwd, 250, undefined, { mode: "real-provider" });
+
+        expect(smoke).toContain(`macos-vm: SKIP - ${missingDetail}`);
+        expect(smoke).toContain(`${join(binDir, "tart")} --version -> 0`);
+        expect(smoke).not.toMatch(/\b(tart|vz|utmctl) (start|run|launch|boot|delete|stop|shutdown)\b/);
     });
 
     it("routes opt-in real provider smoke through the CLI with bounded timeout parsing", () => {
