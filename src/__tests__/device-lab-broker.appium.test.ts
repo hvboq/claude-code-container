@@ -1228,7 +1228,107 @@ describe("device-lab host broker Appium session authority", () => {
             expect(await disallowedShell.json()).toEqual(expect.objectContaining({
                 ok: false,
                 error: "disallowed-appium-mobile-shell-command",
-                allowed: expect.arrayContaining(["pm clear <package>"]),
+                allowed: expect.arrayContaining(["pm clear <package>", "svc wifi|data enable|disable", "settings put global airplane_mode_on"]),
+            }));
+
+            const allowedWifiShell = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.appium.request",
+                    params: {
+                        backend: "android-device",
+                        deviceId: "phone-owned",
+                        method: "POST",
+                        path: "/execute/sync",
+                        body: { script: "mobile: shell", args: [{ command: "svc", args: ["wifi", "disable"] }] },
+                    },
+                }),
+            });
+            expect(allowedWifiShell.status).toBe(400);
+            expect(await allowedWifiShell.json()).toEqual(expect.objectContaining({
+                ok: false,
+                error: "missing-appium-session",
+            }));
+
+            const invalidWifiShell = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.appium.request",
+                    params: {
+                        backend: "android-device",
+                        deviceId: "phone-owned",
+                        method: "POST",
+                        path: "/execute/sync",
+                        body: { script: "mobile: shell", args: [{ command: "svc", args: ["wifi", "toggle"] }] },
+                    },
+                }),
+            });
+            expect(invalidWifiShell.status).toBe(403);
+            expect(await invalidWifiShell.json()).toEqual(expect.objectContaining({
+                ok: false,
+                error: "disallowed-appium-mobile-shell-command",
+            }));
+
+            const allowedAirplaneSetting = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.appium.request",
+                    params: {
+                        backend: "android-device",
+                        deviceId: "phone-owned",
+                        method: "POST",
+                        path: "/execute/sync",
+                        body: { script: "mobile: shell", args: [{ command: "settings", args: ["put", "global", "airplane_mode_on", "1"] }] },
+                    },
+                }),
+            });
+            expect(allowedAirplaneSetting.status).toBe(400);
+            expect(await allowedAirplaneSetting.json()).toEqual(expect.objectContaining({
+                ok: false,
+                error: "missing-appium-session",
+            }));
+
+            const invalidAirplaneSetting = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.appium.request",
+                    params: {
+                        backend: "android-device",
+                        deviceId: "phone-owned",
+                        method: "POST",
+                        path: "/execute/sync",
+                        body: { script: "mobile: shell", args: [{ command: "settings", args: ["put", "global", "airplane_mode_on", "yes"] }] },
+                    },
+                }),
+            });
+            expect(invalidAirplaneSetting.status).toBe(403);
+            expect(await invalidAirplaneSetting.json()).toEqual(expect.objectContaining({
+                ok: false,
+                error: "disallowed-appium-mobile-shell-command",
+            }));
+
+            const allowedAirplaneBroadcast = await fetch(endpoint, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    method: "broker.appium.request",
+                    params: {
+                        backend: "android-device",
+                        deviceId: "phone-owned",
+                        method: "POST",
+                        path: "/execute/sync",
+                        body: { script: "mobile: shell", args: [{ command: "am", args: ["broadcast", "-a", "android.intent.action.AIRPLANE_MODE", "--ez", "state", "true"] }] },
+                    },
+                }),
+            });
+            expect(allowedAirplaneBroadcast.status).toBe(400);
+            expect(await allowedAirplaneBroadcast.json()).toEqual(expect.objectContaining({
+                ok: false,
+                error: "missing-appium-session",
             }));
         } finally {
             await close(server);

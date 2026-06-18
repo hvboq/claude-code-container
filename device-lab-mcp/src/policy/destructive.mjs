@@ -41,6 +41,7 @@ function classifyBrokerAppiumRequest(args) {
         if (command === "svc" && ["wifi", "data"].includes(argv[0])) reasons.push("device-network-change");
         if (command === "cmd" && argv.includes("battery")) reasons.push("device-system-change");
         if (command === "settings" && argv.includes("airplane_mode_on")) reasons.push("device-network-change");
+        if (command === "am" && argv[0] === "broadcast" && argv.includes("android.intent.action.AIRPLANE_MODE")) reasons.push("device-network-change");
     }
 
     return reasons;

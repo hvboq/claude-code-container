@@ -53,6 +53,15 @@ describe("device-lab destructive action policy", () => {
             ok: false,
             actions: ["app-data-clear"],
         }));
+        expect(evaluateDestructivePolicy("device_broker_appium", {
+            action: "request",
+            method: "POST",
+            path: "/execute/sync",
+            body: { script: "mobile: shell", args: [{ command: "am", args: ["broadcast", "-a", "android.intent.action.AIRPLANE_MODE", "--ez", "state", "true"] }] },
+        })).toEqual(expect.objectContaining({
+            ok: false,
+            actions: ["device-network-change"],
+        }));
     });
 
     it("exposes confirmDestructive in affected tool schemas", { timeout: TIMEOUT }, async () => {

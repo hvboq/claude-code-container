@@ -1641,8 +1641,10 @@ Required hardening before treating the design as production-ready:
   restricts method/path pairs and validates sensitive bodies for `mobile: shell`,
   install/remove/clear-app-data, keycode/system controls, location, clipboard,
   app state, URL, orientation, and Appium mobile scripts before forwarding.
-  Network-control tools remain unexposed until they receive an explicit policy
-  gate and request validator.
+  Android network-control tools are exposed only behind the destructive action
+  confirmation gate and a bounded broker request validator for `svc wifi|data
+  enable|disable`, `settings put global airplane_mode_on 0|1`, and the matching
+  airplane-mode broadcast. Arbitrary `mobile: shell` remains rejected.
 - File and artifact policy is now centralized for `lab-mcp` workspace sync and
   artifact export: owner-scoped roots, path containment, symlink rejection,
   size/file-count limits, unsupported file-type rejection, and secret-looking

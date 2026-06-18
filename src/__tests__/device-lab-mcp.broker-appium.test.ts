@@ -696,6 +696,38 @@ describe("device-lab MCP broker Appium routing", () => {
                 requests: 2,
             }));
 
+            const deniedNetwork = await client.callTool({
+                name: "mobile_set_network",
+                arguments: { ...baseArgs, wifi: false },
+            });
+            expect(deniedNetwork.isError).toBe(true);
+            expect(JSON.parse(((deniedNetwork.content as Array<{ text?: string }>)[0].text ?? "{}")).policy).toEqual(expect.objectContaining({
+                error: "destructive-action-confirmation-required",
+                actions: ["device-network-change"],
+            }));
+
+            const network = await client.callTool({
+                name: "mobile_set_network",
+                arguments: { ...baseArgs, wifi: false, data: true, confirmDestructive: true },
+            });
+            expect(network.isError).not.toBe(true);
+            expect(JSON.parse(((network.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
+                provider: "broker-appium",
+                backend: "android-emulator",
+                requests: 2,
+            }));
+
+            const airplane = await client.callTool({
+                name: "mobile_toggle_airplane_mode",
+                arguments: { ...baseArgs, enabled: true, confirmDestructive: true },
+            });
+            expect(airplane.isError).not.toBe(true);
+            expect(JSON.parse(((airplane.content as Array<{ text?: string }>)[0].text ?? "{}"))).toEqual(expect.objectContaining({
+                provider: "broker-appium",
+                backend: "android-emulator",
+                requests: 2,
+            }));
+
             const pressKeycodes = fakeAppium.requests
                 .filter((entry) => entry.url === "/session/MCP-ANDROID-HIGH-LEVEL-SESSION-1/appium/device/press_keycode")
                 .map((entry) => (entry.body as { keycode?: number }).keycode);
@@ -707,6 +739,18 @@ describe("device-lab MCP broker Appium routing", () => {
                 }),
                 expect.objectContaining({
                     body: { script: "mobile: shell", args: [{ command: "settings", args: ["put", "system", "user_rotation", "3"] }] },
+                }),
+                expect.objectContaining({
+                    body: { script: "mobile: shell", args: [{ command: "svc", args: ["wifi", "disable"] }] },
+                }),
+                expect.objectContaining({
+                    body: { script: "mobile: shell", args: [{ command: "svc", args: ["data", "enable"] }] },
+                }),
+                expect.objectContaining({
+                    body: { script: "mobile: shell", args: [{ command: "settings", args: ["put", "global", "airplane_mode_on", "1"] }] },
+                }),
+                expect.objectContaining({
+                    body: { script: "mobile: shell", args: [{ command: "am", args: ["broadcast", "-a", "android.intent.action.AIRPLANE_MODE", "--ez", "state", "true"] }] },
                 }),
             ]));
         } finally {

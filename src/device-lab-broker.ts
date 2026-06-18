@@ -2060,6 +2060,12 @@ function emptyOrPlainBody(body: unknown) {
 }
 
 function validateAndroidShellRequest(command: unknown, args: unknown): AppiumRequestBodyValidation {
+    if (command === "svc" && Array.isArray(args) && args.every((arg) => typeof arg === "string")) {
+        const [service, action] = args;
+        if (args.length === 2 && ["wifi", "data"].includes(service) && ["enable", "disable"].includes(action)) {
+            return { ok: true };
+        }
+    }
     if (command === "settings" && Array.isArray(args) && args.every((arg) => typeof arg === "string")) {
         const [verb, namespace, key, value] = args;
         if (args.length === 4 && verb === "put" && namespace === "system" && key === "accelerometer_rotation" && ["0", "1"].includes(value)) {
@@ -2068,14 +2074,22 @@ function validateAndroidShellRequest(command: unknown, args: unknown): AppiumReq
         if (args.length === 4 && verb === "put" && namespace === "system" && key === "user_rotation" && ["0", "1", "2", "3"].includes(value)) {
             return { ok: true };
         }
+        if (args.length === 4 && verb === "put" && namespace === "global" && key === "airplane_mode_on" && ["0", "1"].includes(value)) {
+            return { ok: true };
+        }
     }
     if (command === "am" && Array.isArray(args) && args.length === 3 && args[0] === "start" && args[1] === "-n" && safeAndroidComponent(args[2])) {
         return { ok: true };
     }
+    if (command === "am" && Array.isArray(args) && args.every((arg) => typeof arg === "string")) {
+        if (args.length === 6 && args[0] === "broadcast" && args[1] === "-a" && args[2] === "android.intent.action.AIRPLANE_MODE" && args[3] === "--ez" && args[4] === "state" && ["true", "false"].includes(args[5])) {
+            return { ok: true };
+        }
+    }
     if (command === "pm" && Array.isArray(args) && args.length === 2 && args[0] === "clear" && safeAppId(args[1])) {
         return { ok: true };
     }
-    return { ok: false, status: 403, error: "disallowed-appium-mobile-shell-command", allowed: ["settings put system accelerometer_rotation", "settings put system user_rotation", "am start -n <component>", "pm clear <package>"] };
+    return { ok: false, status: 403, error: "disallowed-appium-mobile-shell-command", allowed: ["settings put system accelerometer_rotation", "settings put system user_rotation", "settings put global airplane_mode_on", "svc wifi|data enable|disable", "am broadcast airplane mode", "am start -n <component>", "pm clear <package>"] };
 }
 
 function validateAppiumExecuteSyncBody(backend: string, body: unknown): AppiumRequestBodyValidation {

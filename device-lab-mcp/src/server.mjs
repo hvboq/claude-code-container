@@ -102,6 +102,8 @@ const BROKER_MOBILE_ACTIONS = new Set([
     "mobile_stop_app",
     "mobile_clear_app_data",
     "mobile_set_location",
+    "mobile_set_network",
+    "mobile_toggle_airplane_mode",
     "mobile_set_clipboard",
     "mobile_get_clipboard",
     "mobile_wait_for_text",
@@ -439,6 +441,30 @@ function brokerMobileRequest(name, args, backend) {
                     altitude: Number.isFinite(args.altitude) ? Number(args.altitude) : 0,
                 },
             },
+        };
+    }
+    if (name === "mobile_set_network") {
+        if (!backend.startsWith("android")) return { error: "mobile_set_network is only supported by Android broker routing" };
+        const requests = [];
+        if (args.wifi !== undefined) {
+            if (typeof args.wifi !== "boolean") return { error: "mobile_set_network wifi must be boolean" };
+            requests.push(brokerAndroidShellRequest("svc", ["wifi", args.wifi ? "enable" : "disable"]));
+        }
+        if (args.data !== undefined) {
+            if (typeof args.data !== "boolean") return { error: "mobile_set_network data must be boolean" };
+            requests.push(brokerAndroidShellRequest("svc", ["data", args.data ? "enable" : "disable"]));
+        }
+        if (requests.length === 0) return { error: "mobile_set_network requires wifi or data" };
+        return requests.length === 1 ? requests[0] : { requests };
+    }
+    if (name === "mobile_toggle_airplane_mode") {
+        if (!backend.startsWith("android")) return { error: "mobile_toggle_airplane_mode is only supported by Android broker routing" };
+        if (typeof args.enabled !== "boolean") return { error: "mobile_toggle_airplane_mode enabled must be boolean" };
+        return {
+            requests: [
+                brokerAndroidShellRequest("settings", ["put", "global", "airplane_mode_on", args.enabled ? "1" : "0"]),
+                brokerAndroidShellRequest("am", ["broadcast", "-a", "android.intent.action.AIRPLANE_MODE", "--ez", "state", args.enabled ? "true" : "false"]),
+            ],
         };
     }
     if (name === "mobile_set_clipboard") {

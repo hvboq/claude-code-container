@@ -270,6 +270,18 @@ describe("device-lab MCP foundation and definitions", () => {
                 }),
             }));
         }
+        for (const name of ["mobile_set_network", "mobile_toggle_airplane_mode"]) {
+            const mobileNetworkTool = result.tools.find((tool) => tool.name === name);
+            expect(mobileNetworkTool?.inputSchema).toEqual(expect.objectContaining({
+                required: expect.arrayContaining(["deviceId"]),
+                properties: expect.objectContaining({
+                    confirmDestructive: expect.objectContaining({ type: "boolean" }),
+                    viaBroker: expect.objectContaining({ type: "boolean" }),
+                    backend: expect.objectContaining({ enum: ["android-emulator", "android-device", "ios-simulator", "ios-device"] }),
+                    appiumPort: expect.objectContaining({ maximum: 65535 }),
+                }),
+            }));
+        }
         const lifecycleTool = result.tools.find((tool) => tool.name === "device_start");
         expect(lifecycleTool?.inputSchema).toEqual(expect.objectContaining({
             required: ["deviceId"],
