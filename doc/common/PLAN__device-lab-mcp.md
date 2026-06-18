@@ -1700,6 +1700,20 @@ Required hardening before treating the design as production-ready:
   `targetStatus` object and top-level aliases for `targetKind`, `creatable`,
   `attachable`, `runtimeState`, `readiness`, `leaseState`, and `sessionState`.
 
+## Completion audit status
+
+`doc/common/DEVICE_LAB_PLAN_COMPLETION_AUDIT.md` records the current
+requirement-by-requirement completion audit for this plan. As of the audit,
+the broad device-lab MCP architecture, backend matrix, broker, Appium paths,
+video recording, file policy, lab-mcp container VM contract, and guest
+transport/status/session layers are implemented. The native plan goal is not
+yet closed because the audit still tracks four remaining implementation
+families: bounded guest-agent daemon provisioning, Android provider hardening,
+real provider-specific in-guest transfer hardening, and macOS SSH credential /
+real-host smoke diagnostics. Final completion requires those items to close or
+be durably reclassified, followed by the final verification described in the
+audit.
+
 ## Milestones
 
 1. Foundation
