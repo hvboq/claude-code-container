@@ -68,6 +68,17 @@ ccc runtime                # Print detected container runtime + flavor
 ccc ui                     # Launch the desktop app (Tauri 2). Set CCC_DEV=1 for live reload.
 ```
 
+## Container VM Labs
+
+CCC configures ordinary project containers and the built-in `lab-runner`
+profile with the same lazy lab-mcp VM contract. On supported native Linux
+hosts, containers receive a durable owner-scoped lab state volume plus bounded
+`/dev/kvm` access for in-container QEMU. On unsupported hosts, CCC still mounts
+the lab state volume and injects clear unsupported diagnostics, without using
+`--privileged`, host TUN devices, or manual environment variables.
+
+`ccc labs` and `ccc labs smoke` inspect this contract without starting a VM.
+
 ## Container Runtime (Docker or Podman)
 
 `ccc` works with either Docker or Podman. At startup it detects which

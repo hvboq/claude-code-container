@@ -563,9 +563,35 @@ function hasKvmDevice(devices: unknown): boolean {
     return JSON.stringify(devices ?? []).includes("/dev/kvm");
 }
 
+function deviceEntries(devices: unknown): Array<{ hostPath: string; containerPath: string }> {
+    if (!Array.isArray(devices)) return [];
+    return devices.map((device) => {
+        if (!device || typeof device !== "object") return null;
+        const entry = device as { PathOnHost?: unknown; PathInContainer?: unknown };
+        return {
+            hostPath: String(entry.PathOnHost || ""),
+            containerPath: String(entry.PathInContainer || ""),
+        };
+    }).filter((entry): entry is { hostPath: string; containerPath: string } => Boolean(entry));
+}
+
+function devicesMatchExpectedKvmOnly(devices: unknown, kvmDevicePath: string | undefined): boolean {
+    if (!kvmDevicePath) return false;
+    const actual = deviceEntries(devices);
+    return actual.length === 1
+        && actual[0].hostPath === kvmDevicePath
+        && actual[0].containerPath === kvmDevicePath;
+}
+
 function groupAddIncludes(groupAdd: unknown, groupId: number): boolean {
     if (!Array.isArray(groupAdd)) return false;
     return groupAdd.map(String).includes(String(groupId));
+}
+
+function groupAddMatchesExpected(groupAdd: unknown, groupId: number | undefined): boolean {
+    const actual = Array.isArray(groupAdd) ? groupAdd.map(String) : [];
+    const expected = groupId === undefined ? [] : [String(groupId)];
+    return actual.length === expected.length && expected.every((value) => actual.includes(value));
 }
 
 /**
@@ -589,7 +615,7 @@ function containerMatchesRunContract(
         const inspected = JSON.parse((result.stdout ?? "").trim()) as {
             Mounts?: Array<{ Source: string; Destination: string }>;
             Config?: { Env?: string[] };
-            HostConfig?: { Devices?: unknown; GroupAdd?: unknown };
+            HostConfig?: { Devices?: unknown; GroupAdd?: unknown; Privileged?: boolean };
         };
         const mounts = inspected.Mounts || [];
         const env = envMap(inspected.Config?.Env);
@@ -612,6 +638,7 @@ function containerMatchesRunContract(
             if (process.env.DEBUG) console.error(`[ccc:debug] containerMatchesRunContract: ${reason}`);
             return false;
         };
+        if (inspected.HostConfig?.Privileged === true) return failContract("stale privileged container");
         if (env.get("CCC_LAB_RUNNER") !== "1") return failContract("missing CCC_LAB_RUNNER=1");
         if (env.get("CCC_LAB_RUNNER_STATUS") !== labRunner.status) return failContract(`CCC_LAB_RUNNER_STATUS is ${env.get("CCC_LAB_RUNNER_STATUS") || "unset"}, expected ${labRunner.status}`);
         if (env.get("CCC_LAB_STATE_DIR") !== labRunner.stateContainerDir) return failContract(`CCC_LAB_STATE_DIR is ${env.get("CCC_LAB_STATE_DIR") || "unset"}, expected ${labRunner.stateContainerDir}`);
@@ -620,9 +647,11 @@ function containerMatchesRunContract(
         if (!labRunner.unsupportedReason && env.has("CCC_LAB_RUNNER_UNSUPPORTED_REASON")) return failContract("stale unsupported reason env");
         if (labRunner.status === "ready") {
             if (!hasKvmDevice(devices)) return failContract("missing /dev/kvm device");
+            if (!devicesMatchExpectedKvmOnly(devices, labRunner.kvmDevicePath)) return failContract("unexpected VM device set");
             if (labRunner.kvmGroupId !== undefined && !groupAddIncludes(groupAdd, labRunner.kvmGroupId)) return failContract(`missing kvm group ${labRunner.kvmGroupId}`);
+            if (!groupAddMatchesExpected(groupAdd, labRunner.kvmGroupId)) return failContract("unexpected extra VM group-add");
         } else {
-            if (hasKvmDevice(devices)) return failContract("stale /dev/kvm device on unsupported config");
+            if (deviceEntries(devices).length > 0) return failContract("stale device on unsupported config");
             if (Array.isArray(groupAdd) && groupAdd.length > 0) return failContract("stale group-add on unsupported config");
         }
         return true;
