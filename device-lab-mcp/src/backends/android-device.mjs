@@ -145,6 +145,10 @@ function adbTargetResult(target) {
     return null;
 }
 
+function backendHintAllows(args, backend) {
+    return !args?.backend || args.backend === backend;
+}
+
 function runAdbDeviceCommand(device, adb, args) {
     const r = run(adb, adbArgsForDevice(device, args));
     return r.status === 0 ? { ok: true, stdout: r.stdout, stderr: r.stderr, status: r.status } : { ok: false, result: r };
@@ -259,6 +263,7 @@ export function listAndroidRealDevices() {
 }
 
 export async function handleAndroidRealTool(name, args) {
+    if (!backendHintAllows(args, "android-device")) return undefined;
     switch (name) {
         case "device_inventory": {
             const { backend = "android-device" } = args;

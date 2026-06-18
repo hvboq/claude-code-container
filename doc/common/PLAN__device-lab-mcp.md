@@ -957,7 +957,8 @@ Foundation status:
   discovery calls remain lazy and do not start emulator or adb processes.
 - Appium integration is implemented for high-level Android UI/app automation,
   app lifecycle, file/app state helpers, device controls, and environment
-  controls. Remaining Android work is provider hardening.
+  controls. Android provider hardening now covers explicit backend-hint
+  collision handling between emulator and physical-device state.
 
 Appium Android layer status:
 
@@ -1007,6 +1008,24 @@ AVD provisioning hardening status:
   are available, and now waits for `adb shell getprop sys.boot_completed` by
   default when `adb` is available, while preserving an explicit
   `waitForBoot=false` path for callers that only need process launch.
+
+Android provider routing hardening status:
+
+- Direct Android emulator and physical-device handlers now honor explicit
+  `backend` hints before touching provider state or running ADB/emulator
+  commands.
+- If a caller supplies a backend hint that conflicts with the only matching
+  owner-scoped device id, the dispatcher returns a structured
+  `device-backend-mismatch` diagnostic instead of falling through to the first
+  Android handler in dispatch order.
+- When the same owner-scoped `deviceId` exists in both Android emulator and
+  physical-device state, explicit `backend` hints route to the requested
+  provider, so Android real-device commands cannot accidentally operate on an
+  emulator with the same id and emulator commands cannot accidentally operate on
+  the physical attachment.
+- Fake Android tests cover the collision, mismatch, no-provider-command, and
+  no-real-hardware paths without requiring a real Android SDK, emulator, Appium
+  server, or physical phone.
 
 Physical Android device attachment status:
 
@@ -1709,9 +1728,9 @@ requirement-by-requirement completion audit for this plan. As of the audit,
 the broad device-lab MCP architecture, backend matrix, broker, Appium paths,
 video recording, file policy, lab-mcp container VM contract, and guest
 transport/status/session layers are implemented. The native plan goal is not
-yet closed because the audit still tracks three remaining implementation
-families: Android provider hardening, real provider-specific in-guest transfer
-hardening, and macOS SSH credential / real-host smoke diagnostics. Final
+yet closed because the audit still tracks two remaining implementation
+families: real provider-specific in-guest transfer hardening and macOS SSH
+credential / real-host smoke diagnostics. Final
 completion requires those items to close or be durably reclassified, followed by
 the final verification described in the audit.
 

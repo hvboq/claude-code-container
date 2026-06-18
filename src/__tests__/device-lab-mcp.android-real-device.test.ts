@@ -375,4 +375,91 @@ describe("device-lab MCP Android real-device flows with fake SDK", () => {
         expect(log).toContain("adb -s R5CREAL123 exec-out screencap -p");
         expect(log).not.toContain("adb -s R5CREAL123 emu kill");
     });
+
+    it("honors explicit Android backend hints when emulator and real-device ids collide", { timeout: TIMEOUT }, async () => {
+        const sharedId = "android-shared-target";
+        const createEmulator = await client.callTool({
+            name: "device_create",
+            arguments: {
+                backend: "android-emulator",
+                name: "Shared Target Emulator",
+                deviceId: sharedId,
+                avdName: "ccc-shared-target",
+                port: 5590,
+            },
+        });
+        expect(createEmulator.isError).not.toBe(true);
+
+        const attachReal = await client.callTool({
+            name: "device_attach",
+            arguments: {
+                backend: "android-device",
+                name: "Shared Target Real",
+                deviceId: sharedId,
+                serial: "R5CREAL123",
+            },
+        });
+        expect(attachReal.isError).not.toBe(true);
+
+        writeFileSync(logPath, "");
+        const realHome = await client.callTool({
+            name: "mobile_home",
+            arguments: { backend: "android-device", deviceId: sharedId },
+        });
+        expect(realHome.isError).not.toBe(true);
+        let log = readFileSync(logPath, "utf-8");
+        expect(log).toContain("adb -s R5CREAL123 shell input keyevent 3");
+        expect(log).not.toContain("adb -s emulator-5590 shell input keyevent 3");
+
+        writeFileSync(logPath, "");
+        const emulatorHome = await client.callTool({
+            name: "mobile_home",
+            arguments: { backend: "android-emulator", deviceId: sharedId },
+        });
+        expect(emulatorHome.isError).not.toBe(true);
+        log = readFileSync(logPath, "utf-8");
+        expect(log).toContain("adb -s emulator-5590 shell input keyevent 3");
+        expect(log).not.toContain("adb -s R5CREAL123 shell input keyevent 3");
+
+        const realStatus = await client.callTool({
+            name: "device_status",
+            arguments: { backend: "android-device", deviceId: sharedId },
+        });
+        expect(realStatus.isError).not.toBe(true);
+        const realStatusPayload = JSON.parse(((realStatus.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
+            backend: { name: string };
+            device: { backend: string; serial: string };
+        };
+        expect(realStatusPayload.backend.name).toBe("android-device");
+        expect(realStatusPayload.device).toEqual(expect.objectContaining({ backend: "android-device", serial: "R5CREAL123" }));
+
+        const detachReal = await client.callTool({ name: "device_detach", arguments: { deviceId: sharedId } });
+        expect(detachReal.isError).not.toBe(true);
+
+        writeFileSync(logPath, "");
+        const mismatch = await client.callTool({
+            name: "mobile_home",
+            arguments: { backend: "android-device", deviceId: sharedId },
+        });
+        expect(mismatch.isError).not.toBe(true);
+        const mismatchPayload = JSON.parse(((mismatch.content as Array<{ text?: string }>)[0].text ?? "{}")) as {
+            ok: boolean;
+            error: string;
+            requestedBackend: string;
+            actualBackend: string;
+        };
+        expect(mismatchPayload).toEqual(expect.objectContaining({
+            ok: false,
+            error: "device-backend-mismatch",
+            requestedBackend: "android-device",
+            actualBackend: "android-emulator",
+        }));
+        expect(readFileSync(logPath, "utf-8")).toBe("");
+
+        const deleteEmulator = await client.callTool({
+            name: "device_delete",
+            arguments: { backend: "android-emulator", deviceId: sharedId },
+        });
+        expect(deleteEmulator.isError).not.toBe(true);
+    });
 });

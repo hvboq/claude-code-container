@@ -195,6 +195,10 @@ function adbTargetResult(target) {
     return null;
 }
 
+function backendHintAllows(args, backend) {
+    return !args?.backend || args.backend === backend;
+}
+
 function ownerAvdPrefix() {
     return `ccc-${ownerId()}-`;
 }
@@ -446,6 +450,7 @@ export function listAndroidDevices() {
 }
 
 export async function handleAndroidTool(name, args) {
+    if (!backendHintAllows(args, "android-emulator")) return undefined;
     switch (name) {
         case "device_inventory": {
             const { backend = "android-emulator" } = args;

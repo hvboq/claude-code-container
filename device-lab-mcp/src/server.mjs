@@ -67,6 +67,19 @@ const DEVICE_FLOW_ALLOWED_MOBILE_TOOLS = new Set([
 const BROKER_LIFECYCLE_COMMANDS = new Set(["device_status", "device_start", "device_stop", "device_delete"]);
 const BROKER_READONLY_DEVICE_TOOLS = new Set(["device_inventory", "device_record_video_status"]);
 const BROKER_MUTATING_DEVICE_TOOLS = new Set(["device_record_video_start", "device_record_video_stop"]);
+const DIRECT_DEVICE_BACKEND_HINT_TOOLS = new Set([
+    ...BROKER_LIFECYCLE_COMMANDS,
+    "device_exec",
+    "device_screenshot",
+    "device_upload",
+    "device_download",
+    "device_reset",
+    "device_install_app",
+    "device_launch_app",
+    "device_record_video_status",
+    "device_record_video_start",
+    "device_record_video_stop",
+]);
 const LIFECYCLE_STATE_BACKENDS = new Map([
     ["android", "android-emulator"],
     ["android-device", "android-device"],
@@ -498,6 +511,26 @@ function brokerMobilePayload(name, backend, requestResult, extra = {}) {
     return base;
 }
 
+function explicitBackendMismatchResult(name, args) {
+    const requestedBackend = typeof args?.backend === "string" && args.backend ? args.backend : "";
+    const deviceId = typeof args?.deviceId === "string" ? args.deviceId : "";
+    if (!requestedBackend || !deviceId) return null;
+    const inference = BROKER_MOBILE_ACTIONS.has(name)
+        ? inferMobileBackend(deviceId)
+        : DIRECT_DEVICE_BACKEND_HINT_TOOLS.has(name)
+            ? inferLifecycleBackend(deviceId)
+            : null;
+    if (!inference?.ok || inference.backend === requestedBackend) return null;
+    return jsonResult({
+        ok: false,
+        error: "device-backend-mismatch",
+        deviceId,
+        requestedBackend,
+        actualBackend: inference.backend,
+        routedBy: "direct-backend-hint",
+    });
+}
+
 async function handleBrokerLifecycleTool(name, args) {
     const deviceId = typeof args?.deviceId === "string" ? args.deviceId : "";
     const backend = typeof args?.backend === "string" && args.backend ? args.backend : inferLifecycleBackend(deviceId);
@@ -701,6 +734,9 @@ async function dispatchTool(name, args) {
 
     const implicitBrokerDeviceResult = await maybeHandleImplicitBrokerDeviceTool(name, args);
     if (implicitBrokerDeviceResult) return implicitBrokerDeviceResult;
+
+    const explicitMismatch = explicitBackendMismatchResult(name, args);
+    if (explicitMismatch) return explicitMismatch;
 
     const androidResult = await handleAndroidTool(name, args);
     if (androidResult) return androidResult;

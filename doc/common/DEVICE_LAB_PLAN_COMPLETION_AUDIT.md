@@ -30,8 +30,8 @@ harness handoffs rather than from conversation memory.
 | Owner identity and per-container isolation | implemented | `src/device-lab-owner.ts`, owner-basis injection in `src/docker.ts`, owner context tests, profile/worktree tests, physical lease store tests, and broker attach tests. |
 | Host broker foundation, auth, service manager, cleanup, routing | implemented | `src/device-lab-broker.ts`, `device-lab-mcp/src/broker.mjs`, broker tools in `tools.mjs`, broker/status/service/command/appium/route tests, and handoffs for broker auth/routing/cleanup. |
 | Common lifecycle tools | implemented | `device_create`, `device_attach`, `device_detach`, `device_start`, `device_stop`, `device_delete`, `device_status`, `device_inventory`, and `device_list` schemas plus backend handlers and backend-specific test suites. |
-| Android emulator foundation and direct ADB controls | implemented | `device-lab-mcp/src/backends/android.mjs`, Android emulator tests, direct UIAutomator dump, ADB primitive controls, file/app primitives, video recording, and mobile action tests. |
-| Physical Android attach, Wi-Fi attach, leases, and controls | implemented | `device-lab-mcp/src/backends/android-device.mjs`, physical lease store, broker attach, wireless bootstrap, Android real-device tests, and direct-provider lease heartbeat/cleanup behavior. |
+| Android emulator foundation, direct ADB controls, and provider routing hardening | implemented | `device-lab-mcp/src/backends/android.mjs`, Android emulator tests, direct UIAutomator dump, ADB primitive controls, file/app primitives, video recording, mobile action tests, and explicit backend-hint collision/mismatch coverage. |
+| Physical Android attach, Wi-Fi attach, leases, controls, and provider routing hardening | implemented | `device-lab-mcp/src/backends/android-device.mjs`, physical lease store, broker attach, wireless bootstrap, Android real-device tests, direct-provider lease heartbeat/cleanup behavior, and explicit backend-hint collision/mismatch coverage. |
 | iOS Simulator lifecycle, simctl actions, Appium/XCUITest, recording, files | implemented | `device-lab-mcp/src/backends/ios-simulator.mjs`, fake iOS MCP fixture, iOS simulator tests, Appium/XCUITest tests, and broker-routed iOS simulator recording tests. |
 | Physical iOS attach, leases, Apple readiness diagnostics, Appium/XCUITest | implemented | `device-lab-mcp/src/backends/ios-device.mjs`, broker Apple diagnostics, iOS real-device tests, fake Xcode/Appium coverage, and manual-required trust/pairing diagnostics. |
 | Windows Sandbox lifecycle, helper file channel, GUI controls, accessibility, recording, file transfer | implemented | `device-lab-mcp/src/backends/windows-sandbox.mjs`, Windows backend tests, guest helper foundation/control/file-channel/accessibility/video handoffs. |
@@ -64,9 +64,8 @@ as explicit follow-up tasks.
 
 | ID | Remaining item | Evidence in plan | Follow-up task |
 | --- | --- | --- | --- |
-| R1 | Android provider hardening beyond the current Appium/direct-ADB surface. | PLAN states remaining Android work is provider hardening. | `TASK__android-provider-hardening` |
-| R2 | Real provider-specific in-guest transfer implementations behind bounded lab transport contracts. | PLAN states remaining policy work is real provider-specific in-guest transfer implementations. | `TASK__provider-inguest-transfer-hardening` |
-| R3 | macOS automatic SSH credential provisioning and real macOS host smoke diagnostics where feasible. | PLAN states automatic SSH credential provisioning and real macOS host smoke tests remain deferred. | `TASK__macos-real-host-smoke-ssh-provisioning` |
+| R1 | Real provider-specific in-guest transfer implementations behind bounded lab transport contracts. | PLAN states remaining policy work is real provider-specific in-guest transfer implementations. | `TASK__provider-inguest-transfer-hardening` |
+| R2 | macOS automatic SSH credential provisioning and real macOS host smoke diagnostics where feasible. | PLAN states automatic SSH credential provisioning and real macOS host smoke tests remain deferred. | `TASK__macos-real-host-smoke-ssh-provisioning` |
 
 ## Needs Stronger Final Verification
 
@@ -79,13 +78,12 @@ completion before marking the native goal complete:
 | Backend matrix completeness | Run focused Android, iOS simulator, iOS real-device, Windows, macOS, broker, and lab-mcp suites and confirm each backend's documented supported/unsupported behavior is covered. |
 | Security invariants | Re-run file policy, broker auth/allowlist, destructive policy, owner isolation, physical lease, container VM contract, and lab-mcp redaction tests. |
 | Real-provider smoke boundary | Run `ccc devices smoke --real-provider` and `ccc labs smoke`; expected result may be `SKIP` on hosts without provider prerequisites, but output must remain non-starting and diagnostic. |
-| Native goal completion | Re-read this audit plus PLAN remaining markers after R1-R3 are addressed; only then consider calling native `update_goal complete`. |
+| Native goal completion | Re-read this audit plus PLAN remaining markers after R1-R2 are addressed; only then consider calling native `update_goal complete`. |
 
 ## Current Follow-Up Queue
 
-1. `TASK__android-provider-hardening`
-2. `TASK__provider-inguest-transfer-hardening`
-3. `TASK__macos-real-host-smoke-ssh-provisioning`
+1. `TASK__provider-inguest-transfer-hardening`
+2. `TASK__macos-real-host-smoke-ssh-provisioning`
 
 The native `PLAN__device-lab-mcp.md` goal remains active until these tasks are
 closed or explicitly reclassified with durable rationale and the final
