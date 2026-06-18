@@ -56,6 +56,23 @@ describe("lab-runner admin CLI helpers", () => {
                 status: "ccc labs status",
             },
         }));
+        expect(snapshot.defaultContainer).toEqual(expect.objectContaining({
+            containerName: expect.stringMatching(/^ccc-/),
+            status: "ready",
+            stateContainerDir: "/home/ccc/.ccc/labs",
+            kvmDevicePath: "/dev/kvm",
+            kvmGroupId: 108,
+            networkMode: "user",
+        }));
+        expect(snapshot.defaultContainer.containerName).not.toMatch(/--p--lab-runner$/);
+        expect(snapshot.defaultContainer.stateVolumeName).toBe(`${snapshot.defaultContainer.containerName}-lab-state`);
+        expect(snapshot.labRunnerProfile).toEqual(expect.objectContaining({
+            containerName: snapshot.containerName,
+            status: "ready",
+            stateVolumeName: snapshot.stateVolumeName,
+            kvmDevicePath: "/dev/kvm",
+            kvmGroupId: 108,
+        }));
         expect(snapshot.containerName).toMatch(/--p--lab-runner$/);
         expect(snapshot.stateVolumeName).toBe(`${snapshot.containerName}-lab-state`);
     });
@@ -68,11 +85,16 @@ describe("lab-runner admin CLI helpers", () => {
         expect(snapshot.unsupportedReason).toMatch(/\/dev\/kvm/);
         expect(snapshot.kvmDevicePath).toBeNull();
         expect(snapshot.networkMode).toBe("user");
+        expect(snapshot.defaultContainer.status).toBe("unsupported");
+        expect(snapshot.defaultContainer.unsupportedReason).toMatch(/\/dev\/kvm/);
+        expect(snapshot.defaultContainer.kvmDevicePath).toBeNull();
     });
 
     it("formats non-starting status and smoke output for users and agents", () => {
         const status = formatLabRunnerStatus("/project/example");
         expect(status).toContain("default container: VM-capable when supported");
+        expect(status).toContain("default status: ready");
+        expect(status).toContain("default kvm: /dev/kvm group=108");
         expect(status).toContain("safety: no --privileged and no host TUN exposure");
         expect(status).toContain("vm networking: user (QEMU user-mode; no host TUN exposure)");
         expect(status).toContain("startup policy: lazy; this status check does not start labs or VMs");
@@ -82,8 +104,10 @@ describe("lab-runner admin CLI helpers", () => {
         const smoke = formatLabRunnerSmoke("/project/example");
         expect(smoke).toContain("default-container-vm-config: PASS");
         expect(smoke).toContain("default-container-safety: PASS no --privileged or host TUN exposure");
-        expect(smoke).toContain("durable-lab-state: PASS");
-        expect(smoke).toContain("nested-kvm: PASS /dev/kvm group=108");
+        expect(smoke).toContain("default-durable-lab-state: PASS");
+        expect(smoke).toContain("default-nested-kvm: PASS /dev/kvm group=108");
+        expect(smoke).toContain("lab-runner-durable-lab-state: PASS");
+        expect(smoke).toContain("lab-runner-nested-kvm: PASS /dev/kvm group=108");
         expect(smoke).toContain("vm-network: PASS user networking (no host TUN exposure)");
         expect(smoke).toContain("vm-startup: not-run");
         expect(smoke).toContain("result: PASS");
@@ -93,7 +117,8 @@ describe("lab-runner admin CLI helpers", () => {
         mockExistsSync.mockReturnValue(false);
         const smoke = formatLabRunnerSmoke("/project/example");
 
-        expect(smoke).toContain("nested-kvm: SKIP /dev/kvm is not available on the container host");
+        expect(smoke).toContain("default-nested-kvm: SKIP /dev/kvm is not available on the container host");
+        expect(smoke).toContain("lab-runner-nested-kvm: SKIP /dev/kvm is not available on the container host");
         expect(smoke).toContain("container-qemu-provider-gate: SKIP");
         expect(smoke).toContain("result: SKIP");
     });

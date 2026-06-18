@@ -227,7 +227,11 @@ Lab-runner container profile status:
 - `ccc labs status` and `ccc labs smoke` expose a zero-configuration,
   non-starting readiness view for agents and users. `ccc labs shell` and
   `ccc labs run <command>` enter the built-in `lab-runner` profile without
-  requiring the user to set `CCC_PROFILE`.
+  requiring the user to set `CCC_PROFILE`. The status/smoke view now reports
+  the ordinary default container VM contract and the built-in `lab-runner`
+  profile contract as separate entries, so automation can verify whether
+  ordinary in-container `lab-mcp` VM execution is available without starting a
+  lab or host runner.
 - The default CCC container is also VM-capable when the host/runtime satisfies
   the same bounded KVM gates. CCC mounts a per-container durable named volume,
   injects `CCC_LAB_RUNNER=1`, `CCC_LAB_RUNNER_STATUS`, `CCC_LAB_STATE_DIR`, and
@@ -1623,12 +1627,15 @@ Required hardening before treating the design as production-ready:
   state only when supported; both must report unsupported diagnostics rather
   than falling back to unsafe host control.
 - Container-native VM lab provider baseline is implemented behind the `lab-mcp`
-  provider contract and `lab-runner` profile. Bounded local lab-state workspace
-  sync, artifact export policy, reboot, target listing, and baseline metadata
-  session/readiness records, base image catalog import/register flows, and
-  qemu-img overlay materialization are implemented. A bounded guest transport
-  contract for push/pull is implemented with provider-injected runner hooks,
-  safe unavailable diagnostics by default, and provider-owned SSH readiness plus
+  provider contract for ordinary CCC containers and the `lab-runner` profile.
+  `ccc labs status` and `ccc labs smoke` now show default-container and
+  lab-runner VM/KVM contract diagnostics separately without starting labs or
+  VMs. Bounded local lab-state workspace sync, artifact export policy, reboot,
+  target listing, and baseline metadata session/readiness records, base image
+  catalog import/register flows, and qemu-img overlay materialization are
+  implemented. A bounded guest transport contract for push/pull is implemented
+  with provider-injected runner hooks, safe unavailable diagnostics by default,
+  and provider-owned SSH readiness plus
   `ssh`/`scp` push/pull/exec when lab metadata includes an explicit guest SSH
   channel. A fake-provider lab-mcp smoke job is implemented for CI contract
   coverage without real VM prerequisites, and `ccc devices smoke --real-provider`

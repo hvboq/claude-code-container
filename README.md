@@ -81,6 +81,9 @@ needed by this optional path, so Docker and Podman image builds keep the same
 zero-configuration VM capability contract.
 
 `ccc labs` and `ccc labs smoke` inspect this contract without starting a VM.
+The smoke output reports the default project container and the built-in
+`lab-runner` profile separately, so agents can tell whether ordinary in-container
+`lab-mcp` VM work is available or should remain SKIP on the current host.
 
 ## Container Runtime (Docker or Podman)
 
