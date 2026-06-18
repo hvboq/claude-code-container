@@ -429,6 +429,21 @@ describe("device-lab MCP Android emulator lifecycle with fake SDK", () => {
             expect(action.isError).not.toBe(true);
         }
 
+        const logBeforeRejectedRemoteTransfer = readFileSync(logPath, "utf-8");
+        const rejectedRemoteUpload = await client.callTool({
+            name: "device_upload",
+            arguments: { deviceId: "android-pixel-owned", localPath: localUploadPath, remotePath: "/sdcard/../escape.txt" },
+        });
+        expect(rejectedRemoteUpload.isError).toBe(true);
+        expect((rejectedRemoteUpload.content as Array<{ text?: string }>)[0].text).toContain("upload-remote-path-traversal-rejected");
+        const rejectedRemoteDownload = await client.callTool({
+            name: "device_download",
+            arguments: { deviceId: "android-pixel-owned", remotePath: "relative.txt", localPath: localDownloadPath },
+        });
+        expect(rejectedRemoteDownload.isError).toBe(true);
+        expect((rejectedRemoteDownload.content as Array<{ text?: string }>)[0].text).toContain("download-remote-path-not-absolute");
+        expect(readFileSync(logPath, "utf-8")).toBe(logBeforeRejectedRemoteTransfer);
+
         const secretUploadPath = join(homeDir, ".env");
         writeFileSync(secretUploadPath, "TOKEN=secret");
         const rejectedSecretUpload = await client.callTool({

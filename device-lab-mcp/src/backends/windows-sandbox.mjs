@@ -4,7 +4,7 @@ import { homedir } from "os";
 import { basename, dirname, join } from "path";
 import { commandPath, run } from "../commands.mjs";
 import { ownerId, slug } from "../context.mjs";
-import { validateLocalInputPath, validateLocalOutputPath } from "../policy/files.mjs";
+import { validateGuestPath, validateLocalInputPath, validateLocalOutputPath } from "../policy/files.mjs";
 import { fail, jsonResult, textResult } from "../responses.mjs";
 import { findWindowsDevice, readWindowsDevices, updateWindowsDevice, writeWindowsDevices } from "../state/windows-state.mjs";
 import { withTargetStatus } from "../status.mjs";
@@ -118,6 +118,24 @@ function windowsHelperMetadata(device) {
         status: "file-channel",
         requiredFor: ["device_exec", "device_screenshot", "device_click", "device_double_click", "device_key", "device_type", "device_scroll", "device_cursor_position", "device_window_list", "device_accessibility_snapshot", "device_record_video_start", "device_record_video_stop", "device_upload", "device_download"],
     };
+}
+
+function validateWindowsGuestTransferPath(remotePath, helper, label) {
+    const remotePolicy = validateGuestPath(remotePath, { label, platform: "windows" });
+    if (!remotePolicy.ok) return remotePolicy;
+    const lower = remotePolicy.path.toLowerCase();
+    const deniedPrefixes = [
+        helper.guestScratchDir,
+        helper.guestToolsDir,
+        helper.guestInboxDir,
+        helper.guestOutboxDir,
+        helper.guestUploadsDir,
+        helper.guestDownloadsDir,
+    ].map((entry) => entry.toLowerCase().replace(/\\+$/, ""));
+    if (deniedPrefixes.some((prefix) => lower === prefix || lower.startsWith(`${prefix}\\`))) {
+        return { ok: false, error: `${label}-helper-path-rejected`, path: remotePolicy.path, message: `${label}-helper-path-rejected: ${remotePolicy.path}` };
+    }
+    return remotePolicy;
 }
 
 function windowsSendKeysExpression(key) {
@@ -858,35 +876,40 @@ export async function handleWindowsTool(name, args) {
             const { deviceId, localPath, remotePath, helperTimeoutMs } = args;
             const device = findWindowsDevice(deviceId);
             if (!device) return undefined;
+            const helper = ensureHelperWorkspace(device);
+            const remotePolicy = validateWindowsGuestTransferPath(remotePath, helper, "upload-remote-path");
+            if (!remotePolicy.ok) return textResult(false, remotePolicy.message);
             const localPolicy = validateLocalInputPath(localPath, { label: "upload-local-path" });
             if (!localPolicy.ok) return textResult(false, localPolicy.message);
-            const helper = ensureHelperWorkspace(device);
             const uploadId = randomUUID();
             const uploadName = `${uploadId}-${basename(localPath).replace(/[^a-zA-Z0-9._-]/g, "_")}`;
             const hostUploadPath = join(helper.uploadsDir, uploadName);
             copyFileSync(localPolicy.path, hostUploadPath);
             const result = await windowsHelperRequest(device, "upload", {
                 uploadPath: `${helper.guestUploadsDir}\\${uploadName}`,
-                remotePath,
+                remotePath: remotePolicy.path,
             }, helperTimeoutMs);
             if (result.error) return textResult(false, result.error);
             if (!result.response.ok) return textResult(false, result.response.error || "Windows helper upload failed");
-            return jsonResult({ uploaded: { localPath: localPolicy.path, remotePath }, provider: "windows-helper", response: result.response });
+            return jsonResult({ uploaded: { localPath: localPolicy.path, remotePath: remotePolicy.path }, provider: "windows-helper", response: result.response });
         }
 
         case "device_download": {
             const { deviceId, remotePath, localPath, helperTimeoutMs } = args;
             const device = findWindowsDevice(deviceId);
             if (!device) return undefined;
+            const helper = ensureHelperWorkspace(device);
+            const remotePolicy = validateWindowsGuestTransferPath(remotePath, helper, "download-remote-path");
+            if (!remotePolicy.ok) return textResult(false, remotePolicy.message);
             const localPolicy = validateLocalOutputPath(localPath, { label: "download-local-path" });
             if (!localPolicy.ok) return textResult(false, localPolicy.message);
-            const result = await windowsHelperRequest(device, "download", { remotePath }, helperTimeoutMs);
+            const result = await windowsHelperRequest(device, "download", { remotePath: remotePolicy.path }, helperTimeoutMs);
             if (result.error) return textResult(false, result.error);
             if (!result.response.ok) return textResult(false, result.response.error || "Windows helper download failed");
-            const hostDownloadPath = result.response.hostDownloadPath || helperOutputPath(result.helper, result.response.downloadPath, `${result.response.id}-${windowsPathBasename(remotePath)}`);
+            const hostDownloadPath = result.response.hostDownloadPath || helperOutputPath(result.helper, result.response.downloadPath, `${result.response.id}-${windowsPathBasename(remotePolicy.path)}`);
             if (!existsSync(hostDownloadPath)) return textResult(false, `Windows helper download output missing: ${hostDownloadPath}`);
             copyFileSync(hostDownloadPath, localPolicy.path);
-            return jsonResult({ downloaded: { remotePath, localPath: localPolicy.path }, provider: "windows-helper", response: result.response });
+            return jsonResult({ downloaded: { remotePath: remotePolicy.path, localPath: localPolicy.path }, provider: "windows-helper", response: result.response });
         }
 
         default:

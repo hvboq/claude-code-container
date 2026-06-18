@@ -34,12 +34,12 @@ harness handoffs rather than from conversation memory.
 | Physical Android attach, Wi-Fi attach, leases, controls, and provider routing hardening | implemented | `device-lab-mcp/src/backends/android-device.mjs`, physical lease store, broker attach, wireless bootstrap, Android real-device tests, direct-provider lease heartbeat/cleanup behavior, and explicit backend-hint collision/mismatch coverage. |
 | iOS Simulator lifecycle, simctl actions, Appium/XCUITest, recording, files | implemented | `device-lab-mcp/src/backends/ios-simulator.mjs`, fake iOS MCP fixture, iOS simulator tests, Appium/XCUITest tests, and broker-routed iOS simulator recording tests. |
 | Physical iOS attach, leases, Apple readiness diagnostics, Appium/XCUITest | implemented | `device-lab-mcp/src/backends/ios-device.mjs`, broker Apple diagnostics, iOS real-device tests, fake Xcode/Appium coverage, and manual-required trust/pairing diagnostics. |
-| Windows Sandbox lifecycle, helper file channel, GUI controls, accessibility, recording, file transfer | implemented | `device-lab-mcp/src/backends/windows-sandbox.mjs`, Windows backend tests, guest helper foundation/control/file-channel/accessibility/video handoffs. |
-| macOS VM definitions, provider discovery, Tart image/clone/snapshot, SSH helper bridge, GUI/accessibility/video/file operations | implemented | `device-lab-mcp/src/backends/macos-vm.mjs`, macOS VM tests, macOS desktop/video tests, fake `tart`/`ssh`/`scp` fixtures, and macOS handoff artifacts. |
+| Windows Sandbox lifecycle, helper file channel, GUI controls, accessibility, recording, file transfer | implemented | `device-lab-mcp/src/backends/windows-sandbox.mjs`, Windows backend tests, guest helper foundation/control/file-channel/accessibility/video handoffs, and helper guest-path validation before upload/download requests. |
+| macOS VM definitions, provider discovery, Tart image/clone/snapshot, SSH helper bridge, GUI/accessibility/video/file operations | implemented | `device-lab-mcp/src/backends/macos-vm.mjs`, macOS VM tests, macOS desktop/video tests, fake `tart`/`ssh`/`scp` fixtures, SCP-safe guest-path validation, and macOS handoff artifacts. |
 | Mobile Appium dependencies and high-level mobile action vocabulary | implemented | `device-lab-mcp/package.json`, Appium broker validation in `src/device-lab-broker.ts`, mobile tool schemas, Android/iOS Appium test suites, and broker Appium tests. |
 | Bounded mobile/device flow runners | implemented | `mobile_run_flow` and `device_run_flow` schemas, flow routing in `device-lab-mcp/src/server.mjs`, and foundation/flow tests. |
 | Video recording across supported backends | implemented | Android ADB, iOS Simulator simctl, Windows helper, macOS SSH helper, broker-routed Android/iOS simulator paths, and video recording tests/handoff. |
-| File/path/secret policy hardening | implemented | `device-lab-mcp/src/policy/files.mjs`, `lab-mcp` file policy, file policy tests, and `TASK__file-secret-content-policy`. |
+| File/path/secret policy and provider in-guest transfer hardening | implemented | `device-lab-mcp/src/policy/files.mjs`, `lab-mcp` file policy, file policy tests, Android/Windows/macOS provider transfer tests, `TASK__file-secret-content-policy`, and `TASK__provider-inguest-transfer-hardening`. |
 | Lab MCP, container-QEMU provider, workspace/artifact sync, base images, snapshots, reboot, targets, sessions | implemented | `lab-mcp/src/provider.mjs`, `lab-mcp/src/tools.mjs`, `src/lab-runner-admin.ts`, lab-mcp provider/foundation/smoke tests, and lab-runner/container VM commits. |
 | Bounded guest SSH, guest exec, guest push/pull, guest-agent status/session/provisioning | implemented | `lab-mcp/src/provider.mjs`, `lab_guest_*` schemas, provider tests, `TASK__lab-mcp-ssh-guest-transport`, `TASK__lab-mcp-guest-exec`, `TASK__lab-guest-agent-session`, and `TASK__lab-guest-agent-provisioning`. |
 | CLI support and package integration | implemented | `src/device-lab-admin.ts`, `src/lab-runner-admin.ts`, `src/mcp-forward.ts`, package file tests, admin smoke/prune/cleanup tests, and README/PLAN docs. |
@@ -64,8 +64,7 @@ as explicit follow-up tasks.
 
 | ID | Remaining item | Evidence in plan | Follow-up task |
 | --- | --- | --- | --- |
-| R1 | Real provider-specific in-guest transfer implementations behind bounded lab transport contracts. | PLAN states remaining policy work is real provider-specific in-guest transfer implementations. | `TASK__provider-inguest-transfer-hardening` |
-| R2 | macOS automatic SSH credential provisioning and real macOS host smoke diagnostics where feasible. | PLAN states automatic SSH credential provisioning and real macOS host smoke tests remain deferred. | `TASK__macos-real-host-smoke-ssh-provisioning` |
+| R1 | macOS automatic SSH credential provisioning and real macOS host smoke diagnostics where feasible. | PLAN states automatic SSH credential provisioning and real macOS host smoke tests remain deferred. | `TASK__macos-real-host-smoke-ssh-provisioning` |
 
 ## Needs Stronger Final Verification
 
@@ -78,12 +77,11 @@ completion before marking the native goal complete:
 | Backend matrix completeness | Run focused Android, iOS simulator, iOS real-device, Windows, macOS, broker, and lab-mcp suites and confirm each backend's documented supported/unsupported behavior is covered. |
 | Security invariants | Re-run file policy, broker auth/allowlist, destructive policy, owner isolation, physical lease, container VM contract, and lab-mcp redaction tests. |
 | Real-provider smoke boundary | Run `ccc devices smoke --real-provider` and `ccc labs smoke`; expected result may be `SKIP` on hosts without provider prerequisites, but output must remain non-starting and diagnostic. |
-| Native goal completion | Re-read this audit plus PLAN remaining markers after R1-R2 are addressed; only then consider calling native `update_goal complete`. |
+| Native goal completion | Re-read this audit plus PLAN remaining markers after R1 is addressed; only then consider calling native `update_goal complete`. |
 
 ## Current Follow-Up Queue
 
-1. `TASK__provider-inguest-transfer-hardening`
-2. `TASK__macos-real-host-smoke-ssh-provisioning`
+1. `TASK__macos-real-host-smoke-ssh-provisioning`
 
 The native `PLAN__device-lab-mcp.md` goal remains active until these tasks are
 closed or explicitly reclassified with durable rationale and the final

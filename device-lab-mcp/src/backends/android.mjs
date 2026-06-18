@@ -5,7 +5,7 @@ import { homedir } from "os";
 import { dirname, join } from "path";
 import { commandPath, localBinPath, run, runBuffer } from "../commands.mjs";
 import { ownerId, slug } from "../context.mjs";
-import { validateLocalInputPath, validateLocalOutputPath } from "../policy/files.mjs";
+import { validateGuestPath, validateLocalInputPath, validateLocalOutputPath } from "../policy/files.mjs";
 import { fail, jsonResult, textResult } from "../responses.mjs";
 import { findAndroidDevice, readAndroidDevices, updateAndroidDevice, writeAndroidDevices } from "../state/android-state.mjs";
 import { withTargetStatus } from "../status.mjs";
@@ -751,9 +751,11 @@ export async function handleAndroidTool(name, args) {
             const target = ensureAdbDevice(deviceId);
             const unavailable = adbTargetResult(target);
             if (unavailable !== null) return unavailable;
+            const remotePolicy = validateGuestPath(remotePath, { label: "upload-remote-path", platform: "posix" });
+            if (!remotePolicy.ok) return textResult(false, remotePolicy.message);
             const localPolicy = validateLocalInputPath(localPath, { label: "upload-local-path" });
             if (!localPolicy.ok) return textResult(false, localPolicy.message);
-            return adbJsonResult(target.device, target.adb, ["push", localPolicy.path, remotePath], { uploaded: { localPath: localPolicy.path, remotePath }, provider: "adb" });
+            return adbJsonResult(target.device, target.adb, ["push", localPolicy.path, remotePolicy.path], { uploaded: { localPath: localPolicy.path, remotePath: remotePolicy.path }, provider: "adb" });
         }
 
         case "device_download": {
@@ -761,9 +763,11 @@ export async function handleAndroidTool(name, args) {
             const target = ensureAdbDevice(deviceId);
             const unavailable = adbTargetResult(target);
             if (unavailable !== null) return unavailable;
+            const remotePolicy = validateGuestPath(remotePath, { label: "download-remote-path", platform: "posix" });
+            if (!remotePolicy.ok) return textResult(false, remotePolicy.message);
             const localPolicy = validateLocalOutputPath(localPath, { label: "download-local-path" });
             if (!localPolicy.ok) return textResult(false, localPolicy.message);
-            return adbJsonResult(target.device, target.adb, ["pull", remotePath, localPolicy.path], { downloaded: { remotePath, localPath: localPolicy.path }, provider: "adb" });
+            return adbJsonResult(target.device, target.adb, ["pull", remotePolicy.path, localPolicy.path], { downloaded: { remotePath: remotePolicy.path, localPath: localPolicy.path }, provider: "adb" });
         }
 
         case "device_install_app": {

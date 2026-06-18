@@ -1,5 +1,5 @@
 import { lstatSync, readFileSync } from "fs";
-import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "path";
+import { basename, dirname, isAbsolute, join, parse, posix, relative, resolve, sep, win32 } from "path";
 
 export const DEFAULT_LOCAL_FILE_POLICY = {
     maxFileBytes: 16 * 1024 * 1024,
@@ -159,4 +159,54 @@ export function validateLocalReferencePath(value, options = {}) {
         if (error?.code !== "ENOENT") return fail(`${label}-stat-failed`, parsed.path, { detail: error.message });
     }
     return { ok: true, path: parsed.path };
+}
+
+function pathSegments(value, platform) {
+    const normalized = platform === "windows" ? String(value).replace(/\//g, "\\") : String(value);
+    return normalized.split(platform === "windows" ? /\\+/ : /\/+/).filter(Boolean);
+}
+
+function hasTraversal(value, platform) {
+    return pathSegments(value, platform).some((segment) => segment === "..");
+}
+
+function isGuestAbsolute(value, platform) {
+    if (platform === "windows") {
+        return /^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\/]+[\\/][^\\/]+/.test(value);
+    }
+    return posix.isAbsolute(value);
+}
+
+function normalizeGuestPath(value, platform) {
+    if (platform === "windows") return win32.normalize(String(value).replace(/\//g, "\\"));
+    return posix.normalize(String(value));
+}
+
+function rejectScpUnsafe(path, label) {
+    if (/[\s'"`$;&|<>(){}[\]*?!]/.test(path) || path.includes(":")) {
+        return fail(`${label}-scp-unsafe-path`, path);
+    }
+    return { ok: true };
+}
+
+export function validateGuestPath(value, options = {}) {
+    const label = options.label || "guest-path";
+    const platform = options.platform === "windows" ? "windows" : "posix";
+    if (typeof value !== "string" || value.length === 0) return fail(`missing-${label}`, "");
+    if (value.length > Number(options.maxLength ?? 4096)) return fail(`${label}-too-long`, value);
+    if (/[\u0000-\u001f]/.test(value)) return fail(`invalid-${label}`, value);
+    if (platform === "windows" && /^\\\\[?.][\\/]/.test(value)) {
+        return fail(`${label}-device-namespace-rejected`, value);
+    }
+    if (platform === "posix" && value.includes("\\")) return fail(`${label}-invalid-separator`, value);
+    if (options.requireAbsolute !== false && !isGuestAbsolute(value, platform)) {
+        return fail(`${label}-not-absolute`, value);
+    }
+    if (hasTraversal(value, platform)) return fail(`${label}-traversal-rejected`, value);
+    const normalized = normalizeGuestPath(value, platform);
+    if (options.transport === "scp") {
+        const scp = rejectScpUnsafe(normalized, label);
+        if (!scp.ok) return scp;
+    }
+    return { ok: true, path: normalized };
 }

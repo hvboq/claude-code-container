@@ -1692,8 +1692,10 @@ Required hardening before treating the design as production-ready:
   now also scan file content for common secret material such as private key
   blocks, cloud access keys, GitHub/Slack tokens, and generic secret
   assignments. Rejections expose only the path and bounded pattern label, never
-  the matched secret value. Remaining policy work is real provider-specific
-  in-guest transfer implementations behind the bounded lab transport contract.
+  the matched secret value. Real provider-specific in-guest transfer hardening
+  is now implemented for Android ADB, physical Android ADB, Windows Sandbox
+  helper requests, and macOS VM SCP by validating guest/remote paths before
+  provider commands, helper requests, or local staging copies run.
 - Physical Android/iOS lease TTL, heartbeat, and recovery semantics are
   implemented for broker and direct-provider lease stores. Leases include
   expiry metadata, current-owner heartbeat refresh, owner-scoped expired lease
@@ -1728,9 +1730,8 @@ requirement-by-requirement completion audit for this plan. As of the audit,
 the broad device-lab MCP architecture, backend matrix, broker, Appium paths,
 video recording, file policy, lab-mcp container VM contract, and guest
 transport/status/session layers are implemented. The native plan goal is not
-yet closed because the audit still tracks two remaining implementation
-families: real provider-specific in-guest transfer hardening and macOS SSH
-credential / real-host smoke diagnostics. Final
+yet closed because the audit still tracks one remaining implementation family:
+macOS SSH credential / real-host smoke diagnostics. Final
 completion requires those items to close or be durably reclassified, followed by
 the final verification described in the audit.
 

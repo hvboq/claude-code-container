@@ -399,6 +399,27 @@ exit 0
         expect(download.isError).not.toBe(true);
         expect(readFileSync(downloadTarget, "utf-8")).toBe("downloaded");
 
+        const helperRequestCount = helperRequests.length;
+        const rejectedHelperUpload = await client.callTool({
+            name: "device_upload",
+            arguments: { deviceId: "windows-win-helper", localPath: uploadSource, remotePath: "C:\\ccc\\scratch\\inbox\\evil.txt", helperTimeoutMs: 1000 },
+        });
+        expect(rejectedHelperUpload.isError).toBe(true);
+        expect((rejectedHelperUpload.content as Array<{ text?: string }>)[0].text).toContain("upload-remote-path-helper-path-rejected");
+        const rejectedNamespaceUpload = await client.callTool({
+            name: "device_upload",
+            arguments: { deviceId: "windows-win-helper", localPath: uploadSource, remotePath: "\\\\?\\C:\\ccc\\scratch\\inbox\\evil.txt", helperTimeoutMs: 1000 },
+        });
+        expect(rejectedNamespaceUpload.isError).toBe(true);
+        expect((rejectedNamespaceUpload.content as Array<{ text?: string }>)[0].text).toContain("upload-remote-path-device-namespace-rejected");
+        const rejectedTraversalDownload = await client.callTool({
+            name: "device_download",
+            arguments: { deviceId: "windows-win-helper", remotePath: "C:\\Users\\WDAGUtilityAccount\\..\\escape.txt", localPath: join(homeDir, "bad-download.txt"), helperTimeoutMs: 1000 },
+        });
+        expect(rejectedTraversalDownload.isError).toBe(true);
+        expect((rejectedTraversalDownload.content as Array<{ text?: string }>)[0].text).toContain("download-remote-path-traversal-rejected");
+        expect(helperRequests).toHaveLength(helperRequestCount);
+
         const recordStart = await client.callTool({
             name: "device_record_video_start",
             arguments: { deviceId: "windows-win-helper", localPath: join(homeDir, "windows-recording.zip"), timeLimitSec: 2, helperTimeoutMs: 1000 },

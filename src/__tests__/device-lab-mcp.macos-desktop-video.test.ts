@@ -74,6 +74,15 @@ describe("macOS VM desktop helper and video tools with fake Tart provider", () =
         expect(download?.isError).not.toBe(true);
         expect(readFileSync(downloadTarget, "utf-8")).toBe("fakepng");
 
+        const logBeforeRejectedTransfer = readFileSync(logPath, "utf-8");
+        const rejectedUpload = await handleMacosTool("device_upload", { deviceId: "macos-fake-tart", localPath: uploadSource, remotePath: "/tmp/bad file.txt" });
+        expect(rejectedUpload?.isError).toBe(true);
+        expect((rejectedUpload?.content as Array<{ text?: string }>)[0].text).toContain("upload-remote-path-scp-unsafe-path");
+        const rejectedDownload = await handleMacosTool("device_download", { deviceId: "macos-fake-tart", remotePath: "/tmp/../escape.txt", localPath: join(homeDir, "bad-mac-download.txt") });
+        expect(rejectedDownload?.isError).toBe(true);
+        expect((rejectedDownload?.content as Array<{ text?: string }>)[0].text).toContain("download-remote-path-traversal-rejected");
+        expect(readFileSync(logPath, "utf-8")).toBe(logBeforeRejectedTransfer);
+
         const screenshot = await handleMacosTool("device_screenshot", { deviceId: "macos-fake-tart" });
         expect(screenshot?.isError).not.toBe(true);
         expect((screenshot?.content as Array<{ type: string }>)[0].type).toBe("image");

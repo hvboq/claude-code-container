@@ -1,6 +1,6 @@
 import { commandPath, run } from "../commands.mjs";
 import { ownerId, slug } from "../context.mjs";
-import { validateLocalInputPath, validateLocalOutputPath, validateLocalReferencePath } from "../policy/files.mjs";
+import { validateGuestPath, validateLocalInputPath, validateLocalOutputPath, validateLocalReferencePath } from "../policy/files.mjs";
 import { fail, jsonResult, textResult } from "../responses.mjs";
 import { findMacosDevice, readMacosDevices, updateMacosDevice, writeMacosDevices } from "../state/macos-state.mjs";
 import { withTargetStatus } from "../status.mjs";
@@ -1159,10 +1159,12 @@ export async function handleMacosTool(name, args) {
             if (!device) return undefined;
             const bridge = sshBridge(device, name);
             if (bridge.error) return bridge.error;
+            const remotePolicy = validateGuestPath(remotePath, { label: "upload-remote-path", platform: "posix", transport: "scp" });
+            if (!remotePolicy.ok) return textResult(false, remotePolicy.message);
             const localPolicy = validateLocalInputPath(localPath, { label: "upload-local-path" });
             if (!localPolicy.ok) return textResult(false, localPolicy.message);
-            const r = run(bridge.discovery.scp, [...scpBaseArgs(device), localPolicy.path, `${bridge.target}:${remotePath}`]);
-            return r.status === 0 ? jsonResult({ uploaded: { localPath: localPolicy.path, remotePath }, stdout: r.stdout, stderr: r.stderr, provider: "scp" }) : fail(r);
+            const r = run(bridge.discovery.scp, [...scpBaseArgs(device), localPolicy.path, `${bridge.target}:${remotePolicy.path}`]);
+            return r.status === 0 ? jsonResult({ uploaded: { localPath: localPolicy.path, remotePath: remotePolicy.path }, stdout: r.stdout, stderr: r.stderr, provider: "scp" }) : fail(r);
         }
 
         case "device_download": {
@@ -1171,10 +1173,12 @@ export async function handleMacosTool(name, args) {
             if (!device) return undefined;
             const bridge = sshBridge(device, name);
             if (bridge.error) return bridge.error;
+            const remotePolicy = validateGuestPath(remotePath, { label: "download-remote-path", platform: "posix", transport: "scp" });
+            if (!remotePolicy.ok) return textResult(false, remotePolicy.message);
             const localPolicy = validateLocalOutputPath(localPath, { label: "download-local-path" });
             if (!localPolicy.ok) return textResult(false, localPolicy.message);
-            const r = run(bridge.discovery.scp, [...scpBaseArgs(device), `${bridge.target}:${remotePath}`, localPolicy.path]);
-            return r.status === 0 ? jsonResult({ downloaded: { remotePath, localPath: localPolicy.path }, stdout: r.stdout, stderr: r.stderr, provider: "scp" }) : fail(r);
+            const r = run(bridge.discovery.scp, [...scpBaseArgs(device), `${bridge.target}:${remotePolicy.path}`, localPolicy.path]);
+            return r.status === 0 ? jsonResult({ downloaded: { remotePath: remotePolicy.path, localPath: localPolicy.path }, stdout: r.stdout, stderr: r.stderr, provider: "scp" }) : fail(r);
         }
 
         case "device_screenshot": {
