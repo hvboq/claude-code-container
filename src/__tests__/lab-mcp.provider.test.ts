@@ -693,6 +693,7 @@ describe("lab-mcp container-QEMU provider", () => {
                 sessionHints: {
                     monitor: "start-lab-before-opening-monitor-session",
                     metadata: "available",
+                    guestSsh: "start-lab-before-opening-guest-session",
                 },
             })],
         }));
@@ -760,6 +761,214 @@ describe("lab-mcp container-QEMU provider", () => {
         }));
         expect(JSON.stringify(listTargets({ labId: "session-vm" }, { env, stateRoot: root }))).not.toContain("qemu-monitor.sock");
         expect(JSON.stringify(session)).not.toContain("qemu-monitor.sock");
+    });
+
+    it("opens bounded guest SSH sessions for running labs without raw shell authority", () => {
+        const root = tempRoot();
+        const env = {
+            CCC_DEVICE_LAB_OWNER_BASIS: "ccc-session-ssh:/project/example",
+            CCC_LAB_RUNNER: "1",
+            CCC_LAB_RUNNER_STATUS: "ready",
+        };
+        const ownerRoot = join(root, "owners", ownerId(env));
+        mkdirSync(join(ownerRoot, "keys"), { recursive: true });
+        const keyPath = join(ownerRoot, "keys", "id_ed25519");
+        writeFileSync(keyPath, "private-key");
+        const calls: Array<{ command: string; args: string[] }> = [];
+        const created = createLab({
+            name: "Session SSH VM",
+            guestSshHost: "127.0.0.1",
+            guestSshPort: 2222,
+            guestSshUser: "ccc",
+            guestSshKeyPath: keyPath,
+        }, { env, stateRoot: root });
+        expect(created.ok).toBe(true);
+        expect(startLab({ labId: "session-ssh-vm" }, {
+            env,
+            stateRoot: root,
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: () => ({ ok: true, pid: 7878 }),
+        }).ok).toBe(true);
+        const readiness = probeReadiness({ labId: "session-ssh-vm" }, {
+            env,
+            stateRoot: root,
+            processExists: () => true,
+            readinessProbeRunner: () => ({
+                ok: true,
+                ready: true,
+                state: "ready",
+                diagnostics: {
+                    providerArgs: ["-monitor", "unix:/tmp/qemu-monitor.sock,server,nowait"],
+                    sshPath: "/usr/bin/ssh",
+                    keyPath,
+                    labPath: created.lab.paths.labDir,
+                    args: ["secret"],
+                },
+            }),
+        });
+        expect(readiness.ok).toBe(true);
+        const readinessFile = join(created.lab.paths.labDir, "lab.json");
+        const rawReadiness = JSON.parse(readFileSync(readinessFile, "utf8"));
+        rawReadiness.readiness.latest.state = `/usr/bin/ssh ${keyPath} ${created.lab.paths.labDir} qemu-monitor.sock secret-state`;
+        writeFileSync(readinessFile, JSON.stringify(rawReadiness, null, 2));
+
+        const session = openSession({ labId: "session-ssh-vm", sessionId: "guest-ssh-session", sessionType: "guest-ssh" }, {
+            env,
+            stateRoot: root,
+            sshPath: "/usr/bin/ssh",
+            sshCommandRunner: (command: string, args: string[]) => {
+                calls.push({ command, args });
+                return { ok: true, status: 0 };
+            },
+        });
+
+        expect(session).toEqual(expect.objectContaining({
+            ok: true,
+            target: expect.objectContaining({
+                attachable: true,
+                sessionHints: expect.objectContaining({ guestSsh: "bounded-guest-ssh-session-available" }),
+            }),
+            session: expect.objectContaining({
+                id: "guest-ssh-session",
+                sessionType: "guest-ssh",
+                state: "open",
+                authority: "lab-mcp-bounded-guest-ssh",
+                attach: expect.objectContaining({
+                    kind: "bounded-guest-ssh",
+                    available: true,
+                    requestedTargetReady: true,
+                    rawShellAvailable: false,
+                    commandTool: "lab_guest_exec",
+                    transferTools: ["lab_guest_push", "lab_guest_pull"],
+                    capabilities: ["lab_guest_exec", "lab_guest_push", "lab_guest_pull"],
+                    host: "127.0.0.1",
+                    port: 2222,
+                    user: "ccc",
+                    keyConfigured: true,
+                }),
+            }),
+        }));
+        expect(calls).toEqual([]);
+        expect(listLabs({ env, stateRoot: root }).labs[0].sessions).toEqual([
+            expect.objectContaining({ id: "guest-ssh-session", sessionType: "guest-ssh", state: "open" }),
+        ]);
+        expect(JSON.stringify(session)).not.toContain(keyPath);
+        expect(JSON.stringify(session)).not.toContain(created.lab.paths.labDir);
+        expect(JSON.stringify(session)).not.toContain("/usr/bin/ssh");
+        expect(JSON.stringify(session)).not.toContain("qemu-monitor.sock");
+        expect(JSON.stringify(session)).not.toContain("secret");
+        expect(JSON.stringify(session)).not.toContain("secret-state");
+        expect(JSON.stringify(session)).not.toContain("args");
+        expect(session.lab.readiness).toBe("process-running");
+        expect(session.target.readiness).toBe("process-running");
+    });
+
+    it("reports guest SSH session unavailable without invoking command runners", () => {
+        const root = tempRoot();
+        const env = {
+            CCC_DEVICE_LAB_OWNER_BASIS: "ccc-session-ssh-unavailable:/project/example",
+            CCC_LAB_RUNNER: "1",
+            CCC_LAB_RUNNER_STATUS: "ready",
+        };
+        const ownerRoot = join(root, "owners", ownerId(env));
+        mkdirSync(join(ownerRoot, "keys"), { recursive: true });
+        const keyPath = join(ownerRoot, "keys", "id_ed25519");
+        writeFileSync(keyPath, "private-key");
+        const otherEnv = { CCC_DEVICE_LAB_OWNER_BASIS: "ccc-session-ssh-unavailable-other:/project/example" };
+        const otherOwnerRoot = join(root, "owners", ownerId(otherEnv));
+        mkdirSync(join(otherOwnerRoot, "keys"), { recursive: true });
+        const otherKeyPath = join(otherOwnerRoot, "keys", "id_ed25519");
+        writeFileSync(otherKeyPath, "other-private-key");
+        const calls: Array<{ command: string; args: string[] }> = [];
+
+        expect(createLab({ name: "Stopped SSH Session VM", guestSshHost: "127.0.0.1", guestSshUser: "ccc", guestSshKeyPath: keyPath }, { env, stateRoot: root }).ok).toBe(true);
+        const stopped = openSession({ labId: "stopped-ssh-session-vm", sessionId: "stopped-guest-ssh", sessionType: "guest-ssh" }, {
+            env,
+            stateRoot: root,
+            sshPath: "/usr/bin/ssh",
+            sshCommandRunner: (command: string, args: string[]) => {
+                calls.push({ command, args });
+                return { ok: true, status: 0 };
+            },
+        });
+        expect(stopped.session).toEqual(expect.objectContaining({
+            state: "unavailable",
+            attach: expect.objectContaining({ available: false, reason: "lab-not-running" }),
+        }));
+
+        expect(createLab({ name: "No SSH Session VM" }, { env, stateRoot: root }).ok).toBe(true);
+        expect(startLab({ labId: "no-ssh-session-vm" }, {
+            env,
+            stateRoot: root,
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: () => ({ ok: true, pid: 7979 }),
+        }).ok).toBe(true);
+        const noSsh = openSession({ labId: "no-ssh-session-vm", sessionId: "no-ssh-guest-ssh", sessionType: "guest-ssh" }, {
+            env,
+            stateRoot: root,
+        });
+        expect(noSsh.session).toEqual(expect.objectContaining({
+            state: "unavailable",
+            attach: expect.objectContaining({ available: false, reason: "guest-ssh-not-configured" }),
+        }));
+
+        expect(createLab({ name: "Missing SSH Tool VM", guestSshHost: "127.0.0.1", guestSshUser: "ccc", guestSshKeyPath: keyPath }, { env, stateRoot: root }).ok).toBe(true);
+        expect(startLab({ labId: "missing-ssh-tool-vm" }, {
+            env,
+            stateRoot: root,
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: () => ({ ok: true, pid: 8080 }),
+        }).ok).toBe(true);
+        const missingTool = openSession({ labId: "missing-ssh-tool-vm", sessionId: "missing-tool-guest-ssh", sessionType: "guest-ssh" }, {
+            env,
+            stateRoot: root,
+            sshPath: null,
+            sshCommandRunner: (command: string, args: string[]) => {
+                calls.push({ command, args });
+                return { ok: true, status: 0 };
+            },
+        });
+        expect(missingTool.session).toEqual(expect.objectContaining({
+            state: "unavailable",
+            attach: expect.objectContaining({ available: false, reason: "guest-ssh-command-unavailable", missing: ["ssh"] }),
+        }));
+
+        const tampered = createLab({ name: "Tampered SSH Session VM", guestSshHost: "127.0.0.1", guestSshUser: "ccc", guestSshKeyPath: keyPath }, { env, stateRoot: root });
+        expect(tampered.ok).toBe(true);
+        expect(startLab({ labId: "tampered-ssh-session-vm" }, {
+            env,
+            stateRoot: root,
+            qemuPath: "/usr/bin/qemu-system-x86_64",
+            kvmAvailable: true,
+            commandRunner: () => ({ ok: true, pid: 8181 }),
+        }).ok).toBe(true);
+        const tamperedFile = join(tampered.lab.paths.labDir, "lab.json");
+        const rawTampered = JSON.parse(readFileSync(tamperedFile, "utf8"));
+        rawTampered.guest.ssh.keyPath = otherKeyPath;
+        writeFileSync(tamperedFile, JSON.stringify(rawTampered, null, 2));
+        const tamperedSession = openSession({ labId: "tampered-ssh-session-vm", sessionId: "tampered-guest-ssh", sessionType: "guest-ssh" }, {
+            env,
+            stateRoot: root,
+            sshPath: "/usr/bin/ssh",
+            sshCommandRunner: (command: string, args: string[]) => {
+                calls.push({ command, args });
+                return { ok: true, status: 0 };
+            },
+        });
+        expect(tamperedSession.session).toEqual(expect.objectContaining({
+            state: "unavailable",
+            attach: expect.objectContaining({ available: false, reason: "guest-ssh-not-configured" }),
+        }));
+
+        expect(calls).toEqual([]);
+        expect(JSON.stringify(stopped)).not.toContain(keyPath);
+        expect(JSON.stringify(noSsh)).not.toContain(keyPath);
+        expect(JSON.stringify(missingTool)).not.toContain(keyPath);
+        expect(JSON.stringify(missingTool)).not.toContain("/usr/bin/ssh");
+        expect(JSON.stringify(tamperedSession)).not.toContain(otherKeyPath);
     });
 
     it("probes readiness with safe process metadata and reflects latest target state", () => {

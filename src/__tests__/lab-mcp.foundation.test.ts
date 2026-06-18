@@ -80,6 +80,12 @@ describe("lab-mcp foundation", () => {
                 timeoutMs: expect.objectContaining({ minimum: 1, maximum: 600000 }),
             }),
         }));
+        const openSessionTool = result.tools.find((tool) => tool.name === "lab_open_session");
+        expect(openSessionTool?.inputSchema).toEqual(expect.objectContaining({
+            properties: expect.objectContaining({
+                sessionType: expect.objectContaining({ enum: ["monitor", "metadata", "guest-ssh"] }),
+            }),
+        }));
     });
 
     it("reports unsupported by default and still stores named lab metadata", { timeout: TIMEOUT }, async () => {

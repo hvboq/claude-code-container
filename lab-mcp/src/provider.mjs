@@ -859,10 +859,15 @@ export function buildQemuArgs(lab, options = {}) {
     return args;
 }
 
+function safeReadinessState(value, fallback = "process-running") {
+    return ["ready", "failed", "process-running", "stopped"].includes(value) ? value : fallback;
+}
+
 function targetForLab(lab) {
     const running = lab.runtimeState === "running";
     const latestReadiness = running ? lab.readiness?.latest || null : null;
-    const readiness = running ? (latestReadiness?.state || "process-running") : "stopped";
+    const readiness = running ? safeReadinessState(latestReadiness?.state, "process-running") : "stopped";
+    const hasGuestSsh = Boolean(lab.guest?.ssh);
     return {
         id: `${lab.id}:vm`,
         labId: lab.id,
@@ -883,6 +888,9 @@ function targetForLab(lab) {
         sessionHints: {
             monitor: running ? "bounded-monitor-proxy-required" : "start-lab-before-opening-monitor-session",
             metadata: "available",
+            guestSsh: running
+                ? hasGuestSsh ? "bounded-guest-ssh-session-available" : "configure-guest-ssh-before-opening-guest-session"
+                : "start-lab-before-opening-guest-session",
         },
     };
 }
@@ -958,9 +966,87 @@ function appendLabSession(ctx, lab, session) {
     return next;
 }
 
+function guestSshSessionAttach(lab, target, ctx, options = {}) {
+    const base = {
+        kind: "bounded-guest-ssh",
+        available: false,
+        requestedTargetReady: target.attachable,
+        rawShellAvailable: false,
+        capabilities: [],
+        commandTool: "lab_guest_exec",
+        transferTools: ["lab_guest_push", "lab_guest_pull"],
+    };
+    if (!target.attachable) {
+        return { ...base, reason: "lab-not-running" };
+    }
+    const ssh = lab.guest?.ssh;
+    if (!ssh) {
+        return { ...base, reason: "guest-ssh-not-configured" };
+    }
+    const paths = sshCommandPaths(ctx.env, options);
+    if (!paths.ssh) {
+        return { ...base, reason: "guest-ssh-command-unavailable", missing: ["ssh"] };
+    }
+    return {
+        ...base,
+        available: true,
+        transport: "ssh",
+        host: ssh.host,
+        port: ssh.port,
+        user: ssh.user,
+        keyConfigured: Boolean(ssh.keyPath),
+        readinessCommandConfigured: Boolean(ssh.readinessCommand),
+        capabilities: ["lab_guest_exec", "lab_guest_push", "lab_guest_pull"],
+        note: "Use bounded lab_guest_exec and guest transfer tools; raw interactive shell access is not exposed.",
+    };
+}
+
+function sessionAttachFor(sessionType, lab, target, ctx, options = {}) {
+    if (sessionType === "monitor") {
+        return {
+            kind: "bounded-monitor-proxy-required",
+            available: false,
+            requestedTargetReady: target.attachable,
+            note: "Raw QEMU monitor sockets are provider-internal; future bounded monitor/session tooling must mediate monitor commands.",
+        };
+    }
+    if (sessionType === "guest-ssh") return guestSshSessionAttach(lab, target, ctx, options);
+    return {
+        kind: "metadata",
+        available: true,
+        note: "Metadata-only session; no guest or host command channel is opened.",
+    };
+}
+
+function sessionStateFor(sessionType, target, attach) {
+    if (sessionType === "guest-ssh") return target.attachable && attach.available === true ? "open" : "unavailable";
+    return target.attachable ? "open" : "unavailable";
+}
+
+function publicSessionLab(lab) {
+    return {
+        id: lab.id,
+        name: lab.name,
+        ownerId: lab.ownerId,
+        provider: lab.provider || PROVIDER_NAME,
+        runtimeState: lab.runtimeState,
+        readiness: lab.runtimeState === "running" ? safeReadinessState(lab.readiness?.latest?.state, "process-running") : null,
+    };
+}
+
+function publicSessionTarget(target) {
+    const { paths, runtime, readinessProbe, ...rest } = target;
+    void paths;
+    void readinessProbe;
+    return {
+        ...rest,
+        runtime: runtime ? { pid: runtime.pid || null, startedAt: runtime.startedAt || null } : null,
+    };
+}
+
 function readinessStateFromProbe(probeResult) {
     if (!probeResult || typeof probeResult !== "object") return "process-running";
-    if (typeof probeResult.state === "string") return probeResult.state;
+    if (typeof probeResult.state === "string") return safeReadinessState(probeResult.state, probeResult.ok === false ? "failed" : "process-running");
     if (probeResult.ok === false) return "failed";
     if (probeResult.ready === true) return "ready";
     return "process-running";
@@ -1194,7 +1280,8 @@ export function openSession(args = {}, options = {}) {
     const targetId = args.targetId ? String(args.targetId) : target.id;
     if (targetId !== target.id) return { ok: false, error: "target-not-found", targetId, labId: loaded.lab.id };
     const sessionType = args.sessionType || "monitor";
-    if (!["monitor", "metadata"].includes(sessionType)) return { ok: false, error: "invalid-session-type" };
+    if (!["monitor", "metadata", "guest-ssh"].includes(sessionType)) return { ok: false, error: "invalid-session-type" };
+    const attach = sessionAttachFor(sessionType, loaded.lab, target, ctx, options);
     const session = {
         id: sessionId,
         labId: loaded.lab.id,
@@ -1202,23 +1289,15 @@ export function openSession(args = {}, options = {}) {
         targetKind: target.targetKind,
         sessionType,
         provider: loaded.lab.provider || PROVIDER_NAME,
-        state: target.attachable ? "open" : "unavailable",
+        state: sessionStateFor(sessionType, target, attach),
         createdAt: timestamp,
-        authority: "lab-mcp-metadata",
-        attach: sessionType === "monitor"
-            ? {
-                kind: "bounded-monitor-proxy-required",
-                available: false,
-                requestedTargetReady: target.attachable,
-                note: "Raw QEMU monitor sockets are provider-internal; future bounded monitor/session tooling must mediate monitor commands.",
-            }
-            : {
-                kind: "metadata",
-                available: true,
-                note: "Metadata-only session; no guest or host command channel is opened.",
-            },
+        authority: sessionType === "guest-ssh" ? "lab-mcp-bounded-guest-ssh" : "lab-mcp-metadata",
+        attach,
     };
     const lab = appendLabSession(ctx, loaded.lab, session);
+    if (sessionType === "guest-ssh") {
+        return { ok: true, ownerId: ctx.owner, lab: publicSessionLab(lab), target: publicSessionTarget(targetForLab(lab)), session };
+    }
     return { ok: true, ownerId: ctx.owner, lab: publicLab(lab), target, session };
 }
 

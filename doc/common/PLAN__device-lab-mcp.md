@@ -292,8 +292,10 @@ Lab-runner container profile status:
   that channel, use `ssh`/`scp` for push/pull when configured, and run bounded
   `lab_guest_exec` commands through SSH with timeout/command validation and
   redacted public results; labs without SSH metadata still return explicit
-  unavailable/skipped diagnostics. Richer persistent guest-agent UX remains
-  provider-specific follow-up work.
+  unavailable/skipped diagnostics. `lab_open_session` also supports bounded
+  `guest-ssh` session metadata that advertises `lab_guest_exec` and guest
+  transfer tools without exposing raw interactive shell authority. Richer
+  persistent in-guest daemon UX remains provider-specific follow-up work.
 - `npm run smoke:lab-mcp` runs a fake-provider lab-mcp smoke job for CI and
   local automation. It uses temporary lab state plus injected fake QEMU and guest
   transport runners to exercise provider status, image import, lab creation,
@@ -1626,8 +1628,9 @@ Required hardening before treating the design as production-ready:
   channel. A fake-provider lab-mcp smoke job is implemented for CI contract
   coverage without real VM prerequisites, and `ccc devices smoke --real-provider`
   provides explicit opt-in real provider readiness smoke coverage without
-  starting devices. Remaining work is richer persistent guest-agent UX
-  hardening around guest readiness and interactive sessions.
+  starting devices. `lab_open_session` now records bounded `guest-ssh` session
+  metadata for labs with configured SSH, so remaining work is richer persistent
+  in-guest daemon UX hardening around readiness and interactive sessions.
 - Owner identity hardening is implemented: host CLI and in-container MCP now
   share a canonical profile/worktree-aware owner basis, with tests covering
   profile separation, worktree separation, broker CLI routing, and MCP context
