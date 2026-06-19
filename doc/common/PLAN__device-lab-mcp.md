@@ -318,18 +318,24 @@ Lab-runner container profile status:
 - Real-environment validation should be test-code first, with levels split by
   cost and authority instead of hidden behind a separate CLI workflow:
   - Level 0 default unit/contract tests run on every CI host with fake providers
-    and no virtualization, hardware, or host authority.
+    and no virtualization, hardware, or host authority. Run with `npm test` or
+    `npm run test:level0`.
   - Level 1 non-destructive real-provider readiness tests are opt-in and may run
     on Windows or macOS lab hosts. They verify provider discovery, inventory,
     and bounded readiness only; unavailable providers should skip with explicit
-    diagnostics.
+    diagnostics. Run with `npm run test:level1`.
   - Level 2 real lab integration tests are opt-in and may create/start
     disposable owner-scoped VMs, emulators, simulators, or sandboxes on the host
     that owns that virtualization authority. They must tear down owned
-    resources and leave reports/artifacts for agent iteration.
+    resources and leave reports/artifacts for agent iteration. Run with
+    `npm run test:level2`; the Linux VM test reports SKIP unless `/dev/kvm`,
+    QEMU, `qemu-img`, and an owner-safe base image under
+    `$CCC_LAB_STATE_DIR/images` or `$CCC_REAL_LINUX_VM_IMAGE` are available.
   - Level 3 destructive or physical-device tests are explicit opt-in only and
     require leased hardware or disposable images because they may mutate device
-    state, app data, snapshots, or guest files.
+    state, app data, snapshots, or guest files. Run with `npm run test:level3`
+    only with the additional destructive-test opt-in variables required by the
+    specific test file.
 
 Provider direction should stay simple: from the agent's perspective there is
 one lab MCP and one lab abstraction. The default provider is a host-level or

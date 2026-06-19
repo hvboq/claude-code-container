@@ -1,0 +1,112 @@
+#!/usr/bin/env node
+import { spawnSync } from "child_process";
+import { existsSync } from "fs";
+import { dirname, join, resolve } from "path";
+import { fileURLToPath } from "url";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+const LEVELS = {
+    0: {
+        name: "level0",
+        description: "default unit and fake-provider contract tests",
+        files: [],
+        nodeFiles: ["scripts/real-tests/level0-package-smoke.mjs"],
+    },
+    1: {
+        name: "level1",
+        description: "opt-in non-destructive real-provider readiness tests",
+        files: ["src/__tests__/device-lab.real-provider-readiness.test.ts"],
+        nodeFiles: ["scripts/real-tests/level1-real-provider-readiness.mjs"],
+    },
+    2: {
+        name: "level2",
+        description: "opt-in real lab integration tests plus lower real levels",
+        files: [
+            "src/__tests__/device-lab.real-provider-readiness.test.ts",
+            "src/__tests__/lab-mcp.real-linux-vm.test.ts",
+        ],
+        nodeFiles: [
+            "scripts/real-tests/level1-real-provider-readiness.mjs",
+            "scripts/real-tests/level2-real-linux-vm.mjs",
+        ],
+    },
+    3: {
+        name: "level3",
+        description: "explicit destructive or physical-device tests plus lower real levels",
+        files: [
+            "src/__tests__/device-lab.real-provider-readiness.test.ts",
+            "src/__tests__/lab-mcp.real-linux-vm.test.ts",
+            "src/__tests__/device-lab.real-destructive.test.ts",
+        ],
+        nodeFiles: [
+            "scripts/real-tests/level1-real-provider-readiness.mjs",
+            "scripts/real-tests/level2-real-linux-vm.mjs",
+            "scripts/real-tests/level3-real-destructive.mjs",
+        ],
+    },
+};
+
+function normalizeLevel(value) {
+    const text = String(value ?? "0").replace(/^level/i, "");
+    const level = Number(text);
+    return Number.isInteger(level) && LEVELS[level] ? level : null;
+}
+
+function usage() {
+    return [
+        "Usage: node scripts/test-level.js <0|1|2|3> [--dry-run|--list|--node-test]",
+        "",
+        "Levels:",
+        ...Object.entries(LEVELS).map(([level, config]) => `  ${level}: ${config.description}`),
+    ].join("\n");
+}
+
+function commandFor(level, options = {}) {
+    const config = LEVELS[level];
+    const vitest = join(root, "node_modules", "vitest", "vitest.mjs");
+    const vitestAvailable = !options.forceNodeTest && (level === 0
+        ? existsSync(vitest)
+        : existsSync(vitest) && config.files.every((file) => existsSync(join(root, file))));
+    const mode = vitestAvailable ? "vitest" : "node-test";
+    return {
+        level,
+        name: config.name,
+        description: config.description,
+        mode,
+        command: process.execPath,
+        args: mode === "vitest"
+            ? [vitest, "run", ...config.files]
+            : [join(root, "scripts", "real-tests", "run.mjs"), ...config.nodeFiles.map((file) => join(root, file))],
+        env: {
+            CCC_TEST_LEVEL: String(level),
+        },
+    };
+}
+
+const args = process.argv.slice(2);
+if (args.includes("--list")) {
+    console.log(usage());
+    process.exit(0);
+}
+
+const level = normalizeLevel(args.find((arg) => !arg.startsWith("--")) ?? "0");
+if (level === null) {
+    console.error(usage());
+    process.exit(1);
+}
+
+const planned = commandFor(level, { forceNodeTest: args.includes("--node-test") });
+if (args.includes("--dry-run")) {
+    console.log(JSON.stringify(planned, null, 2));
+    process.exit(0);
+}
+
+console.log(`Running ${planned.name}: ${planned.description}`);
+const result = spawnSync(planned.command, planned.args, {
+    cwd: root,
+    env: { ...process.env, ...planned.env },
+    stdio: "inherit",
+});
+
+process.exit(result.status ?? 1);
