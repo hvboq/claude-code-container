@@ -315,17 +315,21 @@ Lab-runner container profile status:
   This complements the opt-in `ccc devices smoke --real-provider` job, which
   verifies real host provider readiness/inventory commands without creating or
   starting devices.
-- Real-environment validation should primarily be an opt-in integration test
-  suite, not bespoke application logic hidden behind a CLI command. The
-  one-command UX should be a script or CLI wrapper around those tests so the
-  same assertions can run in CI, on a Windows lab host, and on a macOS lab host.
-  Run the real suite once on Windows to validate Windows VM/Sandbox plus the
-  Linux lab VM path available from that host, and once on macOS to validate
-  macOS VM, iOS Simulator/physical iOS readiness, and the same Linux lab VM path
-  where available. Tests may skip unavailable providers with explicit
-  diagnostics, but any selected real provider must be bounded, owner-scoped, and
-  must leave artifacts/reports that let the agent iterate without general host
-  shell access.
+- Real-environment validation should be test-code first, with levels split by
+  cost and authority instead of hidden behind a separate CLI workflow:
+  - Level 0 default unit/contract tests run on every CI host with fake providers
+    and no virtualization, hardware, or host authority.
+  - Level 1 non-destructive real-provider readiness tests are opt-in and may run
+    on Windows or macOS lab hosts. They verify provider discovery, inventory,
+    and bounded readiness only; unavailable providers should skip with explicit
+    diagnostics.
+  - Level 2 real lab integration tests are opt-in and may create/start
+    disposable owner-scoped VMs, emulators, simulators, or sandboxes on the host
+    that owns that virtualization authority. They must tear down owned
+    resources and leave reports/artifacts for agent iteration.
+  - Level 3 destructive or physical-device tests are explicit opt-in only and
+    require leased hardware or disposable images because they may mutate device
+    state, app data, snapshots, or guest files.
 
 Provider direction should stay simple: from the agent's perspective there is
 one lab MCP and one lab abstraction. The default provider is a host-level or
