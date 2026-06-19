@@ -315,15 +315,17 @@ Lab-runner container profile status:
   This complements the opt-in `ccc devices smoke --real-provider` job, which
   verifies real host provider readiness/inventory commands without creating or
   starting devices.
-- Real-environment validation should have a one-command UX but still run from
-  the host that owns the relevant virtualization authority. The intended shape
-  is the same command on each real lab host: run it once on Windows to validate
-  Windows VM/Sandbox plus the Linux lab VM path available from that host, and
-  run it once on macOS to validate macOS VM, iOS Simulator/physical iOS
-  readiness, and the same Linux lab VM path where available. The command may
-  skip unavailable providers with explicit diagnostics, but any selected real
-  provider must be bounded, owner-scoped, and must leave artifacts/reports that
-  let the agent iterate without general host shell access.
+- Real-environment validation should primarily be an opt-in integration test
+  suite, not bespoke application logic hidden behind a CLI command. The
+  one-command UX should be a script or CLI wrapper around those tests so the
+  same assertions can run in CI, on a Windows lab host, and on a macOS lab host.
+  Run the real suite once on Windows to validate Windows VM/Sandbox plus the
+  Linux lab VM path available from that host, and once on macOS to validate
+  macOS VM, iOS Simulator/physical iOS readiness, and the same Linux lab VM path
+  where available. Tests may skip unavailable providers with explicit
+  diagnostics, but any selected real provider must be bounded, owner-scoped, and
+  must leave artifacts/reports that let the agent iterate without general host
+  shell access.
 
 Provider direction should stay simple: from the agent's perspective there is
 one lab MCP and one lab abstraction. The default provider is a host-level or
