@@ -87,7 +87,7 @@ describe("device-lab admin cleanup and stop commands", () => {
         expect(log).not.toContain("xcrun simctl shutdown REAL-IOS-UDID");
         expect(log).not.toContain("adb -s R5CREAL123 emu kill");
         expect(log).not.toContain("adb -s R5CREAL456 emu kill");
-        expect(log).toContain("wsb stop --id windows-owned");
+        expect(log).toContain("wsb stop --id 12345678-1234-4234-9234-1234567890ab");
         expect(log).toContain("tart stop ccc-mac");
         expect(log).not.toContain("IOS-STOPPED");
         expect(log).not.toContain("ccc-mac-stopped");
@@ -342,7 +342,7 @@ describe("device-lab admin cleanup and stop commands", () => {
         expect(log).not.toContain("adb -s R5CREAL123 emu kill");
         expect(log).not.toContain("adb -s FOREIGN-REAL emu kill");
         expect(log).toContain("xcrun simctl shutdown IOS-UDID");
-        expect(log).toContain("wsb stop --id windows-owned");
+        expect(log).toContain("wsb stop --id 12345678-1234-4234-9234-1234567890ab");
         expect(log).toContain("tart stop ccc-mac");
         expect(() => readFileSync(fixture.physicalLeaseLockPath("android-device", "R5CREAL123"), "utf-8")).toThrow();
         expect(() => readFileSync(fixture.physicalLeaseLockPath("android-device", "R5CREAL456"), "utf-8")).toThrow();

@@ -700,8 +700,8 @@ describe("device-lab MCP broker routing", () => {
         writeFileSync(failConfigPath, "<Configuration>fail</Configuration>");
         writeFileSync(join(ownerRoot, "windows", "devices.json"), JSON.stringify({
             devices: [
-                { id: "win-broker-plan", backend: "windows-sandbox", status: "stopped", configPath: planConfigPath },
-                { id: "win-broker-fail", backend: "windows-sandbox", status: "stopped", configPath: failConfigPath },
+                { id: "win-broker-plan", backend: "windows-sandbox", status: "stopped", configPath: planConfigPath, sandboxId: "12345678-1234-4234-9234-1234567890ab" },
+                { id: "win-broker-fail", backend: "windows-sandbox", status: "stopped", configPath: failConfigPath, sandboxId: "12345678-1234-4234-9234-1234567890ac" },
                 { id: "win-broker-missing", backend: "windows-sandbox", status: "stopped" },
             ],
         }));
@@ -789,9 +789,9 @@ describe("device-lab MCP broker routing", () => {
                         command: expect.objectContaining({
                             provider: "wsb",
                             executable: fakeWsb,
-                            args: ["start", "--id", "win-broker-plan", "--config", "<Configuration><Networking>Disabled</Networking></Configuration>"],
+                            args: ["start", "--id", "12345678-1234-4234-9234-1234567890ab", "--config", "<Configuration><Networking>Disabled</Networking></Configuration>"],
                             status: 0,
-                            stdout: expect.stringContaining("wsb start --id win-broker-plan --config <Configuration><Networking>Disabled</Networking></Configuration>"),
+                            stdout: expect.stringContaining("wsb start --id 12345678-1234-4234-9234-1234567890ab --config <Configuration><Networking>Disabled</Networking></Configuration>"),
                         }),
                     }),
                 }),

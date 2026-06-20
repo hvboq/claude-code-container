@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "crypto";
+import { createHash, randomBytes, randomUUID } from "crypto";
 import { spawn, spawnSync } from "child_process";
 import { accessSync, chmodSync, closeSync, constants as fsConstants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "http";
@@ -163,6 +163,7 @@ type ProviderCommand = {
     executable?: string;
     args?: string[];
     reason?: string;
+    sandboxId?: string;
 };
 type ProviderCommandResult = {
     mode: string;
@@ -2555,6 +2556,10 @@ function executableFor(provider: string, normalized: ReturnType<typeof normalize
     return normalized.providerPaths[provider] || provider;
 }
 
+function isGuid(value: unknown): value is string {
+    return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
 function androidSerial(device: unknown) {
     return field(device, "serial") || (numberField(device, "port") ? `emulator-${numberField(device, "port")}` : null);
 }
@@ -2616,7 +2621,11 @@ function providerCommandFor(parsed: CommandParamSuccess, device: unknown, normal
             return { mode: "noop", provider: "wsb", reason: "Windows Sandbox status/delete is represented by owner state in this broker layer" };
         }
         const wsb = executableFor("wsb", normalized);
-        if (parsed.command === "device_stop") return { mode: "exec", provider: "wsb", executable: wsb, args: ["stop", "--id", parsed.deviceId] };
+        if (parsed.command === "device_stop") {
+            const sandboxId = field(device, "sandboxId");
+            if (!isGuid(sandboxId)) return { error: "missing-provider-metadata", missing: ["sandboxId GUID"] };
+            return { mode: "exec", provider: "wsb", executable: wsb, args: ["stop", "--id", sandboxId], sandboxId };
+        }
         const configPath = field(device, "configPath") || field(device, "wsbConfigPath");
         if (!configPath) return { error: "missing-provider-metadata", missing: ["configPath"] };
         let config: string;
@@ -2625,7 +2634,9 @@ function providerCommandFor(parsed: CommandParamSuccess, device: unknown, normal
         } catch {
             return { error: "missing-provider-metadata", missing: ["configPath readable"] };
         }
-        return { mode: "exec", provider: "wsb", executable: wsb, args: ["start", "--id", parsed.deviceId, "--config", config] };
+        const existingSandboxId = field(device, "sandboxId");
+        const sandboxId = isGuid(existingSandboxId) ? existingSandboxId : randomUUID();
+        return { mode: "exec", provider: "wsb", executable: wsb, args: ["start", "--id", sandboxId, "--config", config], sandboxId };
     }
 
     if (parsed.backend === "macos-vm") {
@@ -2718,7 +2729,7 @@ function commandSucceeded(result: ProviderCommandResult) {
     return result.status === 0 && !result.error;
 }
 
-function mutateDeviceAfterCommand(ownerId: string, parsed: CommandParamSuccess, device: unknown) {
+function mutateDeviceAfterCommand(ownerId: string, parsed: CommandParamSuccess, device: unknown, providerCommand?: ProviderCommand) {
     if (parsed.command === "device_status") return device;
     const devices = readOwnerDevices(ownerId, parsed.stateKey);
     if (parsed.command === "device_delete") {
@@ -2731,7 +2742,12 @@ function mutateDeviceAfterCommand(ownerId: string, parsed: CommandParamSuccess, 
     let updated: unknown = null;
     writeOwnerDevices(ownerId, parsed.stateKey, devices.map((candidate) => {
         if (candidate && typeof candidate === "object" && (candidate as { id?: unknown }).id === parsed.deviceId) {
-            updated = { ...(candidate as object), status, updatedAt: new Date().toISOString() };
+            updated = {
+                ...(candidate as object),
+                status,
+                ...(parsed.backend === "windows-sandbox" && parsed.command === "device_start" && providerCommand?.sandboxId ? { sandboxId: providerCommand.sandboxId } : {}),
+                updatedAt: new Date().toISOString(),
+            };
             return updated;
         }
         return candidate;
@@ -2828,7 +2844,7 @@ function lifecycleCommandInvoke(ownerId: string, params: unknown, normalized: Re
         outputLimit: DEVICE_BROKER_COMMAND_OUTPUT_LIMIT,
     });
     const success = commandSucceeded(execution);
-    const updatedDevice = success ? mutateDeviceAfterCommand(ownerId, parsed, payload.result?.device) : payload.result?.device;
+    const updatedDevice = success ? mutateDeviceAfterCommand(ownerId, parsed, payload.result?.device, providerCommand) : payload.result?.device;
     return {
         status: success ? 200 : 502,
         payload: {

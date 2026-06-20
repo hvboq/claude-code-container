@@ -649,7 +649,7 @@ describe("device-lab host broker lifecycle commands", () => {
             writeBrokerDevices(ownerId, "android-device", [{ id: "android-real", serial: "real-serial" }]);
             writeBrokerDevices(ownerId, "ios", [{ id: "ios-sim", udid: "SIM-UDID" }]);
             writeBrokerDevices(ownerId, "ios-device", [{ id: "ios-real", udid: "REAL-UDID" }]);
-            writeBrokerDevices(ownerId, "windows", [{ id: "win", configPath: windowsConfigPath }]);
+            writeBrokerDevices(ownerId, "windows", [{ id: "win", configPath: windowsConfigPath, sandboxId: "12345678-1234-4234-9234-1234567890ab" }]);
             writeBrokerDevices(ownerId, "macos", [
                 { id: "mac", provider: "tart", providerInstance: "ccc-mac" },
                 { id: "mac-missing", provider: "tart" },
@@ -660,7 +660,7 @@ describe("device-lab host broker lifecycle commands", () => {
                 { backend: "android-device", command: "device_status", deviceId: "android-real", provider: "adb", args: ["-s", "real-serial", "get-state"] },
                 { backend: "ios-simulator", command: "device_stop", deviceId: "ios-sim", provider: "xcrun", args: ["simctl", "shutdown", "SIM-UDID"] },
                 { backend: "ios-device", command: "device_status", deviceId: "ios-real", provider: "xcrun", args: ["devicectl", "device", "info", "details", "--device", "REAL-UDID"] },
-                { backend: "windows-sandbox", command: "device_start", deviceId: "win", provider: "wsb", args: ["start", "--id", "win", "--config", "<Configuration><Networking>Disabled</Networking></Configuration>"] },
+                { backend: "windows-sandbox", command: "device_start", deviceId: "win", provider: "wsb", args: ["start", "--id", "12345678-1234-4234-9234-1234567890ab", "--config", "<Configuration><Networking>Disabled</Networking></Configuration>"] },
                 { backend: "macos-vm", command: "device_stop", deviceId: "mac", provider: "tart", args: ["stop", "ccc-mac"] },
             ];
             for (const item of cases) {
@@ -747,9 +747,9 @@ describe("device-lab host broker lifecycle commands", () => {
         writeFileSync(loudConfigPath, "<Configuration>loud</Configuration>");
         writeFileSync(slowConfigPath, "<Configuration>slow</Configuration>");
         writeBrokerDevices(ownerId, "windows", [
-            { id: "win-fail", backend: "windows-sandbox", status: "stopped", configPath: failConfigPath },
-            { id: "win-loud", backend: "windows-sandbox", status: "stopped", configPath: loudConfigPath },
-            { id: "win-slow", backend: "windows-sandbox", status: "stopped", configPath: slowConfigPath },
+            { id: "win-fail", backend: "windows-sandbox", status: "stopped", configPath: failConfigPath, sandboxId: "12345678-1234-4234-9234-1234567890ab" },
+            { id: "win-loud", backend: "windows-sandbox", status: "stopped", configPath: loudConfigPath, sandboxId: "12345678-1234-4234-9234-1234567890ac" },
+            { id: "win-slow", backend: "windows-sandbox", status: "stopped", configPath: slowConfigPath, sandboxId: "12345678-1234-4234-9234-1234567890ad" },
         ]);
 
         const server = createDeviceBrokerServer({

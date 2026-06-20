@@ -62,7 +62,7 @@ export function createDeviceLabAdminTestFixture() {
             ],
         }));
         writeFileSync(windowsFile, JSON.stringify({
-            devices: [{ id: "windows-owned", name: "Win", status: "running", platform: "windows" }],
+            devices: [{ id: "windows-owned", name: "Win", status: "running", platform: "windows", sandboxId: "12345678-1234-4234-9234-1234567890ab" }],
         }));
         writeFileSync(macosFile, JSON.stringify({
             devices: [

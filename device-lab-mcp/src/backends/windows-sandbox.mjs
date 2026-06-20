@@ -20,6 +20,14 @@ export function windowsDiscovery() {
     };
 }
 
+function isGuid(value) {
+    return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
+function windowsRuntimeSandboxId(device) {
+    return isGuid(device?.sandboxId) ? device.sandboxId : randomUUID();
+}
+
 export function windowsBackend() {
     const discovery = windowsDiscovery();
     return {
@@ -537,7 +545,14 @@ function stopWindowsSandboxDevice(device) {
         };
     }
 
-    const r = run(discovery.wsb, ["stop", "--id", device.sandboxId || device.id]);
+    if (!isGuid(device.sandboxId)) {
+        return {
+            ok: false,
+            error: `Windows Sandbox device ${device.id} is running but has no valid GUID sandboxId`,
+        };
+    }
+
+    const r = run(discovery.wsb, ["stop", "--id", device.sandboxId]);
     if (r.status !== 0) {
         return { ok: false, result: r };
     }
@@ -649,7 +664,7 @@ export async function handleWindowsTool(name, args) {
 
             const configPath = writeWsbConfig(device);
             const config = readWsbConfig(configPath);
-            const sandboxId = device.id;
+            const sandboxId = windowsRuntimeSandboxId(device);
             const r = run(discovery.wsb, ["start", "--id", sandboxId, "--config", config]);
             if (r.status !== 0) return fail(r);
 

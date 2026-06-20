@@ -5,6 +5,7 @@ import {
 } from "../../device-lab-mcp/src/backends/windows-sandbox.mjs";
 
 export const name = "level 2 Windows Sandbox lifecycle";
+const guidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function parsePayload(result) {
     const text = result?.content?.[0]?.text || "{}";
@@ -38,7 +39,7 @@ export async function run() {
 
         const started = parsePayload(await handleWindowsTool("device_start", { deviceId }));
         assert.strictEqual(started.device.status, "running");
-        assert.strictEqual(started.device.sandboxId, deviceId);
+        assert.match(started.device.sandboxId, guidPattern);
 
         const status = parsePayload(await handleWindowsTool("device_status", { deviceId }));
         assert.strictEqual(status.device.status, "running");

@@ -7,6 +7,7 @@ import {
 const level = Number(process.env.CCC_TEST_LEVEL || "0");
 const enabled = level >= 2;
 const ownerBasis = `ccc-real-windows-sandbox-test:${process.cwd()}`;
+const guidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function parsePayload(result: unknown): Record<string, any> {
     const response = result as { isError?: boolean; content?: Array<{ text?: string }> };
@@ -45,7 +46,7 @@ describe.runIf(enabled)("level 2 real Windows Sandbox integration", () => {
             const started = parsePayload(await handleWindowsTool("device_start", { deviceId }));
             expect(started.device).toEqual(expect.objectContaining({ id: deviceId, status: "running" }));
             expect(started.device.configPath).toContain(`${deviceId}.wsb`);
-            expect(started.device.sandboxId).toBe(deviceId);
+            expect(started.device.sandboxId).toMatch(guidPattern);
 
             const status = parsePayload(await handleWindowsTool("device_status", { deviceId }));
             expect(status.device).toEqual(expect.objectContaining({ id: deviceId, status: "running" }));

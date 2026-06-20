@@ -127,6 +127,10 @@ function commandPath(command: string): string | null {
     return firstPath || null;
 }
 
+function isGuid(value: unknown): value is string {
+    return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
 function runCommand(command: string | null, args: string[], timeoutMs?: number): CommandResult | null {
     if (!command) return null;
     const result = spawnSync(command, args, { encoding: "utf-8", env: process.env, timeout: timeoutMs });
@@ -483,7 +487,8 @@ function stopOwnedDevice(match: OwnerDeviceMatch, timeoutMs?: number): CommandRe
         // Physical iOS devices are never powered off or disconnected by cleanup.
     } else if (match.backend.stateKey === "windows") {
         if (lifecycleActive(match.device)) {
-            const result = runCommand(commandPath("wsb"), ["stop", "--id", String(match.device.id)], timeoutMs);
+            const sandboxId = isGuid(match.device.sandboxId) ? match.device.sandboxId : null;
+            const result = sandboxId ? runCommand(commandPath("wsb"), ["stop", "--id", sandboxId], timeoutMs) : null;
             if (result) results.push(result);
         }
     } else if (match.backend.stateKey === "macos") {
