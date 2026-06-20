@@ -39,6 +39,7 @@ describe("test level runner", () => {
         const level3 = dryRun("3");
 
         expect(level1.args).toEqual(expect.arrayContaining(["src/__tests__/device-lab.real-provider-readiness.test.ts"]));
+        expect(level1.args).toEqual(expect.arrayContaining(["--reporter", "verbose"]));
         expect(level2.args).toEqual(expect.arrayContaining([
             "src/__tests__/device-lab.real-provider-readiness.test.ts",
             "src/__tests__/device-lab.real-host-integration.test.ts",

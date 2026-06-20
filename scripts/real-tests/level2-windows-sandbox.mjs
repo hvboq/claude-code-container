@@ -38,6 +38,7 @@ export async function run() {
 
         const started = parsePayload(await handleWindowsTool("device_start", { deviceId }));
         assert.strictEqual(started.device.status, "running");
+        assert.strictEqual(started.device.sandboxId, deviceId);
 
         const status = parsePayload(await handleWindowsTool("device_status", { deviceId }));
         assert.strictEqual(status.device.status, "running");

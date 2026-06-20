@@ -45,6 +45,7 @@ describe.runIf(enabled)("level 2 real Windows Sandbox integration", () => {
             const started = parsePayload(await handleWindowsTool("device_start", { deviceId }));
             expect(started.device).toEqual(expect.objectContaining({ id: deviceId, status: "running" }));
             expect(started.device.configPath).toContain(`${deviceId}.wsb`);
+            expect(started.device.sandboxId).toBe(deviceId);
 
             const status = parsePayload(await handleWindowsTool("device_status", { deviceId }));
             expect(status.device).toEqual(expect.objectContaining({ id: deviceId, status: "running" }));

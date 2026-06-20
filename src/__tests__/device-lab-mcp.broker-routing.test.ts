@@ -690,13 +690,18 @@ describe("device-lab MCP broker routing", () => {
         const owner = JSON.parse(((status.content as Array<{ text?: string }>)[0].text ?? "{}")) as { ownerId: string };
         const ownerRoot = join(homedir(), ".ccc/devices/owners", owner.ownerId);
         const fakeWsb = join(homeDir, "fake-wsb");
-        writeFileSync(fakeWsb, "#!/bin/sh\ncase \"$2\" in\n  *fail*) echo broker failure >&2; exit 7 ;;\n  *) echo wsb \"$@\"; exit 0 ;;\nesac\n");
+        writeFileSync(fakeWsb, "#!/bin/sh\ncase \"$5\" in\n  *fail*) echo broker failure >&2; exit 7 ;;\n  *) echo wsb \"$@\"; exit 0 ;;\nesac\n");
         chmodSync(fakeWsb, 0o755);
-        mkdirSync(join(ownerRoot, "windows"), { recursive: true });
+        const windowsRoot = join(ownerRoot, "windows");
+        mkdirSync(windowsRoot, { recursive: true });
+        const planConfigPath = join(windowsRoot, "win-broker-plan.wsb");
+        const failConfigPath = join(windowsRoot, "fail.wsb");
+        writeFileSync(planConfigPath, "<Configuration><Networking>Disabled</Networking></Configuration>");
+        writeFileSync(failConfigPath, "<Configuration>fail</Configuration>");
         writeFileSync(join(ownerRoot, "windows", "devices.json"), JSON.stringify({
             devices: [
-                { id: "win-broker-plan", backend: "windows-sandbox", status: "stopped", configPath: "C:/ccc/win-broker-plan.wsb" },
-                { id: "win-broker-fail", backend: "windows-sandbox", status: "stopped", configPath: "C:/ccc/fail.wsb" },
+                { id: "win-broker-plan", backend: "windows-sandbox", status: "stopped", configPath: planConfigPath },
+                { id: "win-broker-fail", backend: "windows-sandbox", status: "stopped", configPath: failConfigPath },
                 { id: "win-broker-missing", backend: "windows-sandbox", status: "stopped" },
             ],
         }));
@@ -784,9 +789,9 @@ describe("device-lab MCP broker routing", () => {
                         command: expect.objectContaining({
                             provider: "wsb",
                             executable: fakeWsb,
-                            args: ["start", "C:/ccc/win-broker-plan.wsb"],
+                            args: ["start", "--id", "win-broker-plan", "--config", "<Configuration><Networking>Disabled</Networking></Configuration>"],
                             status: 0,
-                            stdout: expect.stringContaining("wsb start C:/ccc/win-broker-plan.wsb"),
+                            stdout: expect.stringContaining("wsb start --id win-broker-plan --config <Configuration><Networking>Disabled</Networking></Configuration>"),
                         }),
                     }),
                 }),

@@ -483,7 +483,7 @@ function stopOwnedDevice(match: OwnerDeviceMatch, timeoutMs?: number): CommandRe
         // Physical iOS devices are never powered off or disconnected by cleanup.
     } else if (match.backend.stateKey === "windows") {
         if (lifecycleActive(match.device)) {
-            const result = runCommand(commandPath("wsb"), ["stop"], timeoutMs);
+            const result = runCommand(commandPath("wsb"), ["stop", "--id", String(match.device.id)], timeoutMs);
             if (result) results.push(result);
         }
     } else if (match.backend.stateKey === "macos") {

@@ -1349,10 +1349,11 @@ Implementation:
 2. Default to conservative presets: read-only tool mount, writeable owner
    scratch folder only, minimal clipboard, minimal network, vGPU off unless
    requested.
-3. Start sandbox through `wsb start`.
+3. Start sandbox through `wsb start --id <device-id> --config <xml>`.
 4. Use `wsb share`, `wsb ip`, and guest helper when command output or screenshots
    are needed.
-5. Stop through `wsb stop` and clean owner-scoped scratch artifacts.
+5. Stop through `wsb stop --id <device-id>` and clean owner-scoped scratch
+   artifacts.
 
 Foundation status:
 
@@ -1365,8 +1366,9 @@ Foundation status:
   helper/config paths, and `wsb` discovery metadata without starting the
   sandbox or helper.
 - `device_start` writes an owner-scoped `.wsb` configuration and runs
-  `wsb start` only on explicit calls when available. `device_stop` calls
-  `wsb stop` only on explicit calls and reports stop failures instead of
+  `wsb start --id <device-id> --config <xml>` only on explicit calls when
+  available. `device_stop` calls `wsb stop --id <device-id>` only on explicit
+  calls and reports stop failures instead of
   marking a still-running sandbox as stopped.
 - `device_delete` removes the owner-scoped scratch/helper workspace for stopped
   definitions. Running definitions are refused unless `force: true`; forced
@@ -1588,7 +1590,7 @@ Container cleanup hook status:
   not enumerated or changed.
 - Android cleanup uses `adb -s <serial> emu kill` when an owner device has a
   serial/port, iOS cleanup uses `xcrun simctl shutdown <target>`, Windows
-  Sandbox cleanup uses `wsb stop`, and macOS VM cleanup uses whitelisted
+  Sandbox cleanup uses `wsb stop --id <device-id>`, and macOS VM cleanup uses whitelisted
   provider stop commands (`tart`, `vz`, or `utmctl`) when provider metadata is
   available.
 - Cleanup does not rely only on lifecycle status. If an owned definition is

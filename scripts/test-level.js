@@ -84,7 +84,7 @@ function commandFor(level, options = {}) {
         mode,
         command: process.execPath,
         args: mode === "vitest"
-            ? [vitest, "run", ...config.files]
+            ? [vitest, "run", ...(level > 0 ? ["--reporter", "verbose"] : []), ...config.files]
             : [join(root, "scripts", "real-tests", "run.mjs"), ...config.nodeFiles.map((file) => join(root, file))],
         env: {
             CCC_TEST_LEVEL: String(level),

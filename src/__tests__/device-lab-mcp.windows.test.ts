@@ -140,7 +140,8 @@ exit 0
         expect(helperScript).toContain("'download'");
 
         const log = readFileSync(logPath, "utf-8");
-        expect(log).toContain(`wsb start ${started.device.configPath}`);
+        expect(log).toContain("wsb start --id windows-win-helper --config");
+        expect(log).toContain("<Configuration>");
 
         let forceInactiveRecordStatus = false;
         const helperRequests: Array<Record<string, unknown>> = [];
@@ -621,7 +622,7 @@ exit 0
         });
         expect(runningForceDelete.isError).not.toBe(true);
         const logAfterForceDelete = readFileSync(logPath, "utf-8");
-        expect(logAfterForceDelete.slice(logBeforeForceDelete.length)).toContain("wsb stop");
+        expect(logAfterForceDelete.slice(logBeforeForceDelete.length)).toContain("wsb stop --id windows-delete-running");
         expect(existsSync(runningCreated.device.helper.scratchDir)).toBe(false);
         const inventoryAfterDelete = await client.callTool({
             name: "device_inventory",

@@ -2616,10 +2616,16 @@ function providerCommandFor(parsed: CommandParamSuccess, device: unknown, normal
             return { mode: "noop", provider: "wsb", reason: "Windows Sandbox status/delete is represented by owner state in this broker layer" };
         }
         const wsb = executableFor("wsb", normalized);
-        if (parsed.command === "device_stop") return { mode: "exec", provider: "wsb", executable: wsb, args: ["stop"] };
+        if (parsed.command === "device_stop") return { mode: "exec", provider: "wsb", executable: wsb, args: ["stop", "--id", parsed.deviceId] };
         const configPath = field(device, "configPath") || field(device, "wsbConfigPath");
         if (!configPath) return { error: "missing-provider-metadata", missing: ["configPath"] };
-        return { mode: "exec", provider: "wsb", executable: wsb, args: ["start", configPath] };
+        let config: string;
+        try {
+            config = readFileSync(configPath, "utf-8");
+        } catch {
+            return { error: "missing-provider-metadata", missing: ["configPath readable"] };
+        }
+        return { mode: "exec", provider: "wsb", executable: wsb, args: ["start", "--id", parsed.deviceId, "--config", config] };
     }
 
     if (parsed.backend === "macos-vm") {

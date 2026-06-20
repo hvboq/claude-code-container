@@ -1,7 +1,7 @@
 import { spawn } from "child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
-import { join } from "path";
+import { dirname, join } from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeviceBrokerServer } from "../device-lab-broker.js";
 import { backendRoot, cleanupOwner, close, listen, ownerRoot, ownerRpcEndpoint, ownerRpcHeaders, writeBrokerDevices } from "./helpers/host-broker-test-fixture.js";
@@ -643,10 +643,13 @@ describe("device-lab host broker lifecycle commands", () => {
         const endpoint = ownerRpcEndpoint(baseUrl, ownerId);
         const headers = ownerRpcHeaders(ownerId);
         try {
+            const windowsConfigPath = join(ownerRoot(ownerId), "win.wsb");
+            mkdirSync(dirname(windowsConfigPath), { recursive: true });
+            writeFileSync(windowsConfigPath, "<Configuration><Networking>Disabled</Networking></Configuration>");
             writeBrokerDevices(ownerId, "android-device", [{ id: "android-real", serial: "real-serial" }]);
             writeBrokerDevices(ownerId, "ios", [{ id: "ios-sim", udid: "SIM-UDID" }]);
             writeBrokerDevices(ownerId, "ios-device", [{ id: "ios-real", udid: "REAL-UDID" }]);
-            writeBrokerDevices(ownerId, "windows", [{ id: "win", configPath: "C:/ccc/win.wsb" }]);
+            writeBrokerDevices(ownerId, "windows", [{ id: "win", configPath: windowsConfigPath }]);
             writeBrokerDevices(ownerId, "macos", [
                 { id: "mac", provider: "tart", providerInstance: "ccc-mac" },
                 { id: "mac-missing", provider: "tart" },
@@ -657,7 +660,7 @@ describe("device-lab host broker lifecycle commands", () => {
                 { backend: "android-device", command: "device_status", deviceId: "android-real", provider: "adb", args: ["-s", "real-serial", "get-state"] },
                 { backend: "ios-simulator", command: "device_stop", deviceId: "ios-sim", provider: "xcrun", args: ["simctl", "shutdown", "SIM-UDID"] },
                 { backend: "ios-device", command: "device_status", deviceId: "ios-real", provider: "xcrun", args: ["devicectl", "device", "info", "details", "--device", "REAL-UDID"] },
-                { backend: "windows-sandbox", command: "device_start", deviceId: "win", provider: "wsb", args: ["start", "C:/ccc/win.wsb"] },
+                { backend: "windows-sandbox", command: "device_start", deviceId: "win", provider: "wsb", args: ["start", "--id", "win", "--config", "<Configuration><Networking>Disabled</Networking></Configuration>"] },
                 { backend: "macos-vm", command: "device_stop", deviceId: "mac", provider: "tart", args: ["stop", "ccc-mac"] },
             ];
             for (const item of cases) {
@@ -729,7 +732,7 @@ describe("device-lab host broker lifecycle commands", () => {
         mkdirSync(windowsRoot, { recursive: true });
         writeFileSync(fakeWsb, [
             "#!/bin/sh",
-            "case \"$2\" in",
+            "case \"$5\" in",
             "  *slow*) sleep 1; exit 0 ;;",
             "  *loud*) head -c 40000 /dev/zero | tr \"\\0\" x; exit 7 ;;",
             "  *) echo provider failed >&2; exit 9 ;;",
@@ -737,10 +740,16 @@ describe("device-lab host broker lifecycle commands", () => {
             "",
         ].join("\n"));
         chmodSync(fakeWsb, 0o755);
+        const failConfigPath = join(windowsRoot, "fail.wsb");
+        const loudConfigPath = join(windowsRoot, "loud.wsb");
+        const slowConfigPath = join(windowsRoot, "slow.wsb");
+        writeFileSync(failConfigPath, "<Configuration>fail</Configuration>");
+        writeFileSync(loudConfigPath, "<Configuration>loud</Configuration>");
+        writeFileSync(slowConfigPath, "<Configuration>slow</Configuration>");
         writeBrokerDevices(ownerId, "windows", [
-            { id: "win-fail", backend: "windows-sandbox", status: "stopped", configPath: "C:/ccc/fail.wsb" },
-            { id: "win-loud", backend: "windows-sandbox", status: "stopped", configPath: "C:/ccc/loud.wsb" },
-            { id: "win-slow", backend: "windows-sandbox", status: "stopped", configPath: "C:/ccc/slow.wsb" },
+            { id: "win-fail", backend: "windows-sandbox", status: "stopped", configPath: failConfigPath },
+            { id: "win-loud", backend: "windows-sandbox", status: "stopped", configPath: loudConfigPath },
+            { id: "win-slow", backend: "windows-sandbox", status: "stopped", configPath: slowConfigPath },
         ]);
 
         const server = createDeviceBrokerServer({

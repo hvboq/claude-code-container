@@ -457,6 +457,10 @@ function writeWsbConfig(device) {
     return path;
 }
 
+function readWsbConfig(path) {
+    return readFileSync(path, "utf-8");
+}
+
 async function sleep(ms) {
     await new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -533,7 +537,7 @@ function stopWindowsSandboxDevice(device) {
         };
     }
 
-    const r = run(discovery.wsb, ["stop"]);
+    const r = run(discovery.wsb, ["stop", "--id", device.sandboxId || device.id]);
     if (r.status !== 0) {
         return { ok: false, result: r };
     }
@@ -644,12 +648,15 @@ export async function handleWindowsTool(name, args) {
             }
 
             const configPath = writeWsbConfig(device);
-            const r = run(discovery.wsb, ["start", configPath]);
+            const config = readWsbConfig(configPath);
+            const sandboxId = device.id;
+            const r = run(discovery.wsb, ["start", "--id", sandboxId, "--config", config]);
             if (r.status !== 0) return fail(r);
 
             const updated = updateWindowsDevice(deviceId, (item) => ({
                 ...item,
                 status: "running",
+                sandboxId,
                 configPath,
                 helper: windowsHelperMetadata(item),
                 updatedAt: new Date().toISOString(),
