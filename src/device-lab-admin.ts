@@ -119,7 +119,12 @@ function commandPath(command: string): string | null {
             encoding: "utf-8",
             env: process.env,
         });
-    return result.status === 0 ? result.stdout.trim().split("\n")[0] : null;
+    if (result.status !== 0) return null;
+    const firstPath = (result.stdout || "")
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find(Boolean);
+    return firstPath || null;
 }
 
 function runCommand(command: string | null, args: string[], timeoutMs?: number): CommandResult | null {

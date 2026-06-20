@@ -41,6 +41,8 @@ describe("test level runner", () => {
         expect(level1.args).toEqual(expect.arrayContaining(["src/__tests__/device-lab.real-provider-readiness.test.ts"]));
         expect(level2.args).toEqual(expect.arrayContaining([
             "src/__tests__/device-lab.real-provider-readiness.test.ts",
+            "src/__tests__/device-lab.real-host-integration.test.ts",
+            "src/__tests__/device-lab.real-windows-sandbox.test.ts",
             "src/__tests__/lab-mcp.real-linux-vm.test.ts",
         ]));
         expect(level3.args).toEqual(expect.arrayContaining([
@@ -64,6 +66,8 @@ describe("test level runner", () => {
         expect(level2.mode).toBe("node-test");
         expect(level2.args.join("\n")).toContain("scripts/real-tests/run.mjs");
         expect(level2.args.join("\n")).toContain("scripts/real-tests/level1-real-provider-readiness.mjs");
+        expect(level2.args.join("\n")).toContain("scripts/real-tests/level2-host-integration-slots.mjs");
+        expect(level2.args.join("\n")).toContain("scripts/real-tests/level2-windows-sandbox.mjs");
         expect(level2.args.join("\n")).toContain("scripts/real-tests/level2-real-linux-vm.mjs");
     });
 });

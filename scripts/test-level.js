@@ -24,10 +24,14 @@ const LEVELS = {
         description: "opt-in real lab integration tests plus lower real levels",
         files: [
             "src/__tests__/device-lab.real-provider-readiness.test.ts",
+            "src/__tests__/device-lab.real-host-integration.test.ts",
+            "src/__tests__/device-lab.real-windows-sandbox.test.ts",
             "src/__tests__/lab-mcp.real-linux-vm.test.ts",
         ],
         nodeFiles: [
             "scripts/real-tests/level1-real-provider-readiness.mjs",
+            "scripts/real-tests/level2-host-integration-slots.mjs",
+            "scripts/real-tests/level2-windows-sandbox.mjs",
             "scripts/real-tests/level2-real-linux-vm.mjs",
         ],
     },
@@ -36,11 +40,15 @@ const LEVELS = {
         description: "explicit destructive or physical-device tests plus lower real levels",
         files: [
             "src/__tests__/device-lab.real-provider-readiness.test.ts",
+            "src/__tests__/device-lab.real-host-integration.test.ts",
+            "src/__tests__/device-lab.real-windows-sandbox.test.ts",
             "src/__tests__/lab-mcp.real-linux-vm.test.ts",
             "src/__tests__/device-lab.real-destructive.test.ts",
         ],
         nodeFiles: [
             "scripts/real-tests/level1-real-provider-readiness.mjs",
+            "scripts/real-tests/level2-host-integration-slots.mjs",
+            "scripts/real-tests/level2-windows-sandbox.mjs",
             "scripts/real-tests/level2-real-linux-vm.mjs",
             "scripts/real-tests/level3-real-destructive.mjs",
         ],

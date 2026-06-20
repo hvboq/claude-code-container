@@ -13,11 +13,18 @@ export const providerEnv = {
 };
 
 export function commandPath(command) {
-    const result = spawnSync("/bin/sh", ["-c", `command -v ${command}`], {
-        encoding: "utf-8",
-        env: process.env,
-    });
-    return result.status === 0 ? result.stdout.trim().split("\n")[0] : null;
+    const result = process.platform === "win32"
+        ? spawnSync("where", [command], { encoding: "utf-8", env: process.env })
+        : spawnSync("/bin/sh", ["-c", `command -v ${command}`], {
+            encoding: "utf-8",
+            env: process.env,
+        });
+    if (result.status !== 0) return null;
+    const firstPath = (result.stdout || "")
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find(Boolean);
+    return firstPath || null;
 }
 
 export function stateRelative(path) {

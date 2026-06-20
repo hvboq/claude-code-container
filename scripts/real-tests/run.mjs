@@ -8,7 +8,15 @@ for (const file of process.argv.slice(2)) {
         const result = await mod.run();
         const status = result?.status || "PASS";
         const reason = result?.reason ? ` - ${result.reason}` : "";
-        console.log(`${status} ${mod.name || file}${reason}`);
+        if (Array.isArray(result?.steps)) {
+            for (const step of result.steps) {
+                const stepReason = step.reason ? ` - ${step.reason}` : "";
+                console.log(`${step.status || "PASS"} ${mod.name || file}: ${step.name}${stepReason}`);
+                if (step.status === "FAIL") failed = true;
+            }
+        } else {
+            console.log(`${status} ${mod.name || file}${reason}`);
+        }
         if (status === "FAIL") failed = true;
     } catch (error) {
         failed = true;

@@ -323,7 +323,9 @@ Lab-runner container profile status:
   - Level 1 non-destructive real-provider readiness tests are opt-in and may run
     on Windows or macOS lab hosts. They verify provider discovery, inventory,
     and bounded readiness only; unavailable providers should skip with explicit
-    diagnostics. Run with `npm run test:level1`.
+    diagnostics. Run with `npm run test:level1`. The suite is backend-specific
+    so Android emulator, Android physical device, iOS Simulator, iOS physical
+    device, Windows Sandbox, and macOS VM readiness show as separate tests.
   - Level 2 real lab integration tests are opt-in and may create/start
     disposable owner-scoped VMs, emulators, simulators, or sandboxes on the host
     that owns that virtualization authority. They must tear down owned
@@ -331,6 +333,11 @@ Lab-runner container profile status:
     `npm run test:level2`; the Linux VM test reports SKIP unless `/dev/kvm`,
     QEMU, `qemu-img`, and an owner-safe base image under
     `$CCC_LAB_STATE_DIR/images` or `$CCC_REAL_LINUX_VM_IMAGE` are available.
+    Host-backed Android emulator, iOS Simulator, Windows Sandbox, and macOS VM
+    integration slots also appear separately and skip unless their Level 1
+    readiness is present. On Windows hosts with the `wsb` provider available,
+    Level 2 includes an owner-scoped Windows Sandbox lifecycle test that creates,
+    starts, stops, and deletes a disposable sandbox definition.
   - Level 3 destructive or physical-device tests are explicit opt-in only and
     require leased hardware or disposable images because they may mutate device
     state, app data, snapshots, or guest files. Run with `npm run test:level3`
